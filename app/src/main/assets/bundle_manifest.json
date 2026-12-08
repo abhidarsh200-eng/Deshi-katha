@@ -1,0 +1,20 @@
+{
+  "bundle_name": "gramtoon_comedy_sfx_camera_fx_bundle",
+  "version": "2.0.0",
+  "description": "Indian Village Comedy 12-SFX WAV Pack & Procedural Camera/FX Preset Engine for GramToon Studio",
+  "sfx": [
+    { "id": "boing_spring", "file": "sfx/boing_spring.wav", "label": "Spring Boing", "category": "slapstick", "duration_ms": 650 },
+    { "id": "wah_wah_sad", "file": "sfx/wah_wah_sad.wav", "label": "Wah-Wah Sad", "category": "fail", "duration_ms": 1450 },
+    { "id": "record_scratch", "file": "sfx/record_scratch.wav", "label": "Record Scratch", "category": "freeze", "duration_ms": 420 },
+    { "id": "rimshot_badumtss", "file": "sfx/rimshot_badumtss.wav", "label": "Ba-Dum-Tss Rimshot", "category": "punchline", "duration_ms": 780 },
+    { "id": "pop_bubble", "file": "sfx/pop_bubble.wav", "label": "Bubble Pop", "category": "pop", "duration_ms": 160 },
+    { "id": "whoosh_pan", "file": "sfx/whoosh_pan.wav", "label": "Whip-Pan Whoosh", "category": "transition", "duration_ms": 340 },
+    { "id": "dramatic_thud", "file": "sfx/dramatic_thud.wav", "label": "Dramatic Thud", "category": "shock", "duration_ms": 550 },
+    { "id": "slap_comic", "file": "sfx/slap_comic.wav", "label": "Comic Slap", "category": "slapstick", "duration_ms": 220 },
+    { "id": "cycle_bell", "file": "sfx/cycle_bell.wav", "label": "Desi Cycle Bell", "category": "entrance", "duration_ms": 520 },
+    { "id": "crickets_night", "file": "sfx/crickets_night.wav", "label": "Awkward Crickets", "category": "deadpan", "duration_ms": 850 },
+    { "id": "dholak_sting", "file": "sfx/dholak_sting.wav", "label": "Dholak Comedy Sting", "category": "comedy", "duration_ms": 620 },
+    { "id": "thunder_rumble", "file": "sfx/thunder_rumble.wav", "label": "Monsoon Thunder", "category": "weather", "duration_ms": 1100 }
+  ],
+  "camera_fx_presets_file": "camera_fx/camera_fx_presets.json"
+}

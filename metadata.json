@@ -1,0 +1,6 @@
+{
+  "name": "GramToon Studio",
+  "description": "AI-powered 2D comedy animation and YouTube automation studio inspired by Indian village comedy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

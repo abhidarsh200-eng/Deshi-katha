@@ -1,0 +1,66 @@
+{
+  "manifest_version": "2.4.0",
+  "studio": "GramToon Studio",
+  "total_indexed_artifacts": 10420,
+  "categories": {
+    "backgrounds": {
+      "base_sets": 8,
+      "lighting_layers": ["day", "evening", "night", "rain"],
+      "procedural_variants": 1280,
+      "items": [
+        { "id": "panchayat_bhawan", "name": "Panchayat Bhawan", "tags": ["office", "govt", "courtyard", "flag", "phulera"] },
+        { "id": "village_chaupal", "name": "Village Chaupal", "tags": ["banyan", "charpai", "gossip", "meeting"] },
+        { "id": "chai_tapri", "name": "Chai Tapri", "tags": ["tea", "stall", "bench", "evening", "gossip"] },
+        { "id": "khet_farm", "name": "Khet / Mustard Farm", "tags": ["fields", "tractor", "tubewell", "open"] },
+        { "id": "village_gali", "name": "Narrow Village Gali", "tags": ["alley", "mudhouse", "cycle", "lantern"] },
+        { "id": "bus_stand", "name": "Gaon Bus Stand", "tags": ["highway", "bus", "luggage", "waiting"] },
+        { "id": "old_courtyard", "name": "Old House Courtyard", "tags": ["aangan", "home", "family", "charpai"] },
+        { "id": "police_thana", "name": "Village Police Thana", "tags": ["police", "constable", "complaint", "desk"] }
+      ]
+    },
+    "props": {
+      "base_props": 9,
+      "procedural_variants": 3600,
+      "items": [
+        { "id": "charpai", "name": "Charpai (Woven Cot)", "tags": ["sit", "chaupal", "rest"] },
+        { "id": "cycle", "name": "Desi Atlas Cycle", "tags": ["ride", "postman", "sachiv"] },
+        { "id": "lalten", "name": "Lalten (Kerosene Lantern)", "tags": ["night", "light", "powercut"] },
+        { "id": "tea_cup", "name": "Kulhad Tea Cup", "tags": ["chai", "tapri", "gossip"] },
+        { "id": "govt_file", "name": "Red Tape Govt File", "tags": ["office", "panchayat", "sachiv"] },
+        { "id": "jhola", "name": "Cloth Jhola Bag", "tags": ["market", "villager", "carry"] },
+        { "id": "handpump", "name": "Village Handpump", "tags": ["water", "gali", "crowd"] },
+        { "id": "tractor", "name": "Village Tractor", "tags": ["khet", "farm", "heavy"] },
+        { "id": "mic_loudspeaker", "name": "Mic & Loudspeaker", "tags": ["announcement", "election", "pradhan"] }
+      ]
+    },
+    "camera_and_weather_fx": {
+      "base_fx": 7,
+      "procedural_variants": 2140,
+      "items": [
+        { "id": "rain", "name": "Monsoon Rain Streaks", "tags": ["weather", "monsoon", "clouds"] },
+        { "id": "fireflies", "name": "Fireflies & Night Glow", "tags": ["night", "ambient", "village"] },
+        { "id": "dust", "name": "Summer Dust Motes", "tags": ["afternoon", "road", "tractor"] },
+        { "id": "shake", "name": "Comedy Impact Shake", "tags": ["camera", "shock", "punchline"] },
+        { "id": "zoom_speaker", "name": "Dramatic Zoom-In", "tags": ["camera", "closeup", "dialogue"] },
+        { "id": "pan", "name": "Slow Village Pan", "tags": ["camera", "establishing"] },
+        { "id": "reaction_cut_to", "name": "Deadpan Reaction Cut", "tags": ["camera", "panchayat", "comedy"] }
+      ]
+    },
+    "comedy_sfx_and_ambient": {
+      "base_sfx": 6,
+      "procedural_variants": 1900,
+      "items": [
+        { "id": "village_birds", "name": "Morning Village Birds", "tags": ["ambient", "day", "nature"] },
+        { "id": "crickets", "name": "Night Crickets Chorus", "tags": ["ambient", "night"] },
+        { "id": "cycle_bell", "name": "Tring-Tring Cycle Bell", "tags": ["sfx", "entry", "cycle"] },
+        { "id": "dramatic_thud", "name": "Dramatic Comedy Thud", "tags": ["sfx", "shock", "punchline"] },
+        { "id": "awkward_cricket", "name": "Awkward Silence Cricket", "tags": ["sfx", "deadpan", "pause"] },
+        { "id": "dholak_sting", "name": "Desi Dholak Sting", "tags": ["sfx", "comedy", "reveal"] }
+      ]
+    },
+    "character_parts_and_rigs": {
+      "starter_presets": 50,
+      "modular_part_combinations": 1500
+    }
+  }
+}

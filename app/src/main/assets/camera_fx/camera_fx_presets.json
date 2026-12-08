@@ -1,0 +1,108 @@
+{
+  "version": "2.0.0",
+  "presets": {
+    "wide": {
+      "zoom": 1.0,
+      "duration_sec": 0.4,
+      "shake_amp": 0.0,
+      "pan_amp": 0.0,
+      "overlay": "none",
+      "grayscale": false
+    },
+    "zoom_speaker": {
+      "zoom": 1.34,
+      "duration_sec": 0.45,
+      "shake_amp": 0.0,
+      "pan_amp": 0.0,
+      "overlay": "soft_vignette",
+      "grayscale": false
+    },
+    "deadpan_zoom_in": {
+      "zoom": 1.62,
+      "duration_sec": 1.2,
+      "shake_amp": 0.0,
+      "pan_amp": 0.0,
+      "overlay": "deadpan_vignette",
+      "grayscale": false,
+      "badge": "DEADPAN ZOOM"
+    },
+    "reaction_cut_to": {
+      "zoom": 1.68,
+      "duration_sec": 0.18,
+      "shake_amp": 0.0,
+      "pan_amp": 0.0,
+      "overlay": "deadpan_vignette",
+      "grayscale": false,
+      "badge": "DEADPAN REACTION CUT"
+    },
+    "whip_pan_reaction": {
+      "zoom": 1.48,
+      "duration_sec": 0.32,
+      "shake_amp": 4.0,
+      "pan_amp": 260.0,
+      "overlay": "whip_blur_streaks",
+      "grayscale": false,
+      "badge": "WHIP-PAN REACTION"
+    },
+    "comic_shake": {
+      "zoom": 1.20,
+      "duration_sec": 0.55,
+      "shake_amp": 24.0,
+      "pan_amp": 0.0,
+      "overlay": "impact_flash",
+      "grayscale": false,
+      "badge": "COMIC SHOCK!"
+    },
+    "shake": {
+      "zoom": 1.16,
+      "duration_sec": 0.5,
+      "shake_amp": 18.0,
+      "pan_amp": 0.0,
+      "overlay": "impact_flash",
+      "grayscale": false
+    },
+    "awkward_freeze_bw": {
+      "zoom": 1.46,
+      "duration_sec": 1.5,
+      "shake_amp": 0.0,
+      "pan_amp": 0.0,
+      "overlay": "awkward_bw_frame",
+      "grayscale": true,
+      "badge": "AWKWARD FREEZE"
+    },
+    "rain_storm_overlay": {
+      "zoom": 1.06,
+      "duration_sec": 2.0,
+      "shake_amp": 3.0,
+      "pan_amp": 0.0,
+      "overlay": "rain_storm",
+      "grayscale": false,
+      "badge": "MONSOON STORM"
+    },
+    "night_fireflies_fx": {
+      "zoom": 1.08,
+      "duration_sec": 2.0,
+      "shake_amp": 0.0,
+      "pan_amp": 24.0,
+      "overlay": "night_fireflies",
+      "grayscale": false
+    },
+    "speed_lines_run": {
+      "zoom": 1.24,
+      "duration_sec": 0.8,
+      "shake_amp": 9.0,
+      "pan_amp": 60.0,
+      "overlay": "speed_lines",
+      "grayscale": false,
+      "badge": "BHAAG RE!"
+    },
+    "pan": {
+      "zoom": 1.10,
+      "duration_sec": 1.8,
+      "shake_amp": 0.0,
+      "pan_amp": 85.0,
+      "overlay": "none",
+      "grayscale": false
+    }
+  }
+}
