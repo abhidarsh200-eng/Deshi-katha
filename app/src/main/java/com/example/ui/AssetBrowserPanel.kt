@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,8 +27,12 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,6 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -57,6 +63,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AssetRegistry
 import com.example.data.CustomAssetRepository
+import com.example.data.VillagePackAsset
+import com.example.data.VillagePackRepository
 import com.example.engine.CharacterRigRenderer
 import com.example.model.ArtifactAsset
 import com.example.model.AssetCategory
@@ -95,6 +103,12 @@ fun AssetBrowserPanel(
     onUpdateCustomAssetMotion: (String, CustomAssetMotionPreset) -> Unit = { _, _ -> },
     onRemoveCustomAsset: (String) -> Unit = {},
     onExportLearnedAssets: () -> Unit = {},
+    onToggleAutoBuildOnJsonLoad: (Boolean) -> Unit = {},
+    onAutoBuildMissingAssets: () -> Unit = {},
+    onRegenerateAssetWithAi: (String, String, String) -> Unit = { _, _, _ -> },
+    onOverrideCustomAsset: (String, String) -> Unit = { _, _ -> },
+    onImportVillagePackJson: () -> Unit = {},
+    onClearVillagePack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -179,6 +193,25 @@ fun AssetBrowserPanel(
 
             val query = state.assetSearchQuery.trim()
 
+            // Self-Building AI Asset Forge Scanner Card
+            AutoAssetForgeCard(
+                state = state,
+                onToggleAutoBuild = onToggleAutoBuildOnJsonLoad,
+                onAutoBuildNow = onAutoBuildMissingAssets,
+                onRegenerateAsset = onRegenerateAssetWithAi,
+                onOverridePng = onOverrideCustomAsset
+            )
+
+            // 3D Village Pack Importer Card (.json -> IndexedDB offline store + 2-column thumbnail grid)
+            VillagePackImporterCard(
+                state = state,
+                query = query,
+                onImportClick = onImportVillagePackJson,
+                onClearPack = onClearVillagePack,
+                onAttachAsset = onSelectProp,
+                onSelectPackBg = onSelectBackground
+            )
+
             // Unified "✨ Auto-Designed & Saved Assets" Library (always accessible in Assets tab!)
             CustomPngSvgImporterCard(
                 state = state,
@@ -189,7 +222,9 @@ fun AssetBrowserPanel(
                 onAttachCustomAsset = onSelectProp,
                 onUpdateAssetMotion = onUpdateCustomAssetMotion,
                 onRemoveAsset = onRemoveCustomAsset,
-                onExportLibrary = onExportLearnedAssets
+                onExportLibrary = onExportLearnedAssets,
+                onRegenerateAsset = onRegenerateAssetWithAi,
+                onOverridePng = onOverrideCustomAsset
             )
 
             when (state.selectedAssetCategory) {
@@ -567,7 +602,9 @@ private fun CustomPngSvgImporterCard(
     onAttachCustomAsset: (String) -> Unit,
     onUpdateAssetMotion: (String, CustomAssetMotionPreset) -> Unit,
     onRemoveAsset: (String) -> Unit,
-    onExportLibrary: () -> Unit
+    onExportLibrary: () -> Unit,
+    onRegenerateAsset: (String, String, String) -> Unit,
+    onOverridePng: (String, String) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -778,11 +815,18 @@ private fun CustomPngSvgImporterCard(
                 CustomStageAssetRow(
                     asset = asset,
                     isAttached = isAttached,
+                    isRegenerating = state.regeneratingAssetId == CustomAssetRepository.normalizeAssetId(asset.assetId),
                     onToggleAttach = { onAttachCustomAsset(asset.assetId) },
                     onCycleMotion = {
                         val presets = CustomAssetMotionPreset.entries
                         val nextIdx = (presets.indexOf(asset.motionPreset) + 1) % presets.size
                         onUpdateAssetMotion(asset.assetId, presets[nextIdx])
+                    },
+                    onRegenerateAi = {
+                        onRegenerateAsset(asset.assetId, asset.displayName, asset.assetCategoryTag)
+                    },
+                    onOverridePng = {
+                        onOverridePng(asset.assetId, asset.assetCategoryTag)
                     },
                     onDelete = { onRemoveAsset(asset.assetId) }
                 )
@@ -795,11 +839,14 @@ private fun CustomPngSvgImporterCard(
 private fun CustomStageAssetRow(
     asset: CustomStageAsset,
     isAttached: Boolean,
+    isRegenerating: Boolean = false,
     onToggleAttach: () -> Unit,
     onCycleMotion: () -> Unit,
+    onRegenerateAi: () -> Unit = {},
+    onOverridePng: () -> Unit = {},
     onDelete: () -> Unit
 ) {
-    val bmp = remember(asset.assetId, asset.localFilePath) {
+    val bmp = remember(asset.assetId, asset.localFilePath, isRegenerating) {
         CustomAssetRepository.getCachedBitmap(asset.assetId)
     }
 
@@ -812,10 +859,500 @@ private fun CustomStageAssetRow(
             .fillMaxWidth()
             .testTag("custom_asset_card_${asset.assetId}")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioSurfaceElevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = asset.displayName,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp)
+                        )
+                    } else {
+                        Text(
+                            text = if (asset.isBlueprint) "2.5D" else if (asset.isSvg) "SVG" else "PNG",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PeacockTeal
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = asset.assetId,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (isAttached) MarigoldPrimary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${asset.assetCategoryTag} • ${asset.sourceLabel}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (asset.isLearnedAsset) PeacockTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    onClick = onCycleMotion,
+                    shape = RoundedCornerShape(8.dp),
+                    color = StudioSurfaceElevated,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("custom_asset_motion_${asset.assetId}")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                        Text(
+                            text = asset.motionPreset.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PeacockTeal,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("delete_custom_asset_${asset.assetId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Delete custom asset ${asset.assetId}",
+                        tint = TerracottaSecondary
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onRegenerateAi,
+                    enabled = !isRegenerating,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("regenerate_asset_${asset.assetId}")
+                ) {
+                    if (isRegenerating) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MarigoldPrimary)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text("Regenerate with AI", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+
+                OutlinedButton(
+                    onClick = onOverridePng,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("override_asset_${asset.assetId}")
+                ) {
+                    Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Override PNG", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoAssetForgeCard(
+    state: StudioUiState,
+    onToggleAutoBuild: (Boolean) -> Unit,
+    onAutoBuildNow: () -> Unit,
+    onRegenerateAsset: (String, String, String) -> Unit,
+    onOverridePng: (String, String) -> Unit
+) {
+    val missingCount = state.missingAssetSpecs.size
+    val activeSceneTokens = remember(state.activeScene, state.activeLine) {
+        val list = linkedSetOf<Pair<String, String>>()
+        state.activeScene?.backgroundId?.takeIf { it.isNotBlank() }?.let { list.add(it to "bg") }
+        state.activeScene?.stageObjects?.forEach { if (it.isNotBlank()) list.add(it to "stage_object") }
+        state.activeLine?.stageObjects?.forEach { if (it.isNotBlank()) list.add(it to "stage_object") }
+        state.activeLine?.propId?.takeIf { it.isNotBlank() && !it.equals("none", true) }?.let { list.add(it to "prop") }
+        list.toList()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = StudioSurfaceVariant,
+        border = BorderStroke(
+            1.dp,
+            if (missingCount > 0) MarigoldPrimary.copy(alpha = 0.85f) else PeacockTeal.copy(alpha = 0.55f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("auto_asset_forge_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Self-Building AI Asset Forge",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "2.5D/3D procedural + OpenRouter blueprint builder",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (missingCount > 0) MarigoldPrimary.copy(alpha = 0.2f) else PeacockTeal.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, if (missingCount > 0) MarigoldPrimary else PeacockTeal),
+                    modifier = Modifier.testTag("missing_assets_badge")
+                ) {
+                    Text(
+                        text = if (missingCount > 0) "$missingCount New Story Assets Detected" else "All Story Assets Ready",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (missingCount > 0) MarigoldPrimary else PeacockTeal,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Auto-Build on JSON Load",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Switch(
+                    checked = state.autoBuildOnJsonLoad,
+                    onCheckedChange = onToggleAutoBuild,
+                    modifier = Modifier.testTag("auto_build_on_json_load_switch")
+                )
+            }
+
+            Button(
+                onClick = onAutoBuildNow,
+                enabled = missingCount > 0 && !state.isAutoDesigningAssets,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MarigoldPrimary,
+                    contentColor = Color(0xFF1A1200)
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("auto_build_missing_assets_button")
+            ) {
+                if (state.isAutoDesigningAssets) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF1A1200))
+                    Spacer(Modifier.width(8.dp))
+                } else {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    text = if (missingCount > 0) {
+                        "Auto-Build Missing Assets with AI ($missingCount)"
+                    } else {
+                        "Auto-Build Missing Assets with AI"
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (state.missingAssetSpecs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    state.missingAssetSpecs.forEach { spec ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = StudioObsidian,
+                            border = BorderStroke(1.dp, MarigoldPrimary.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "${spec.id} (${spec.categoryTag})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MarigoldPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeSceneTokens.isNotEmpty()) {
+                Text(
+                    text = "ACTIVE SCENE ASSETS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                activeSceneTokens.take(6).forEach { (tokId, catTag) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioObsidian)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tokId,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = catTag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PeacockTeal
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRegenerateAsset(tokId, tokId.replace('_', ' '), catTag) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("scene_regen_$tokId")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Regenerate $tokId with AI",
+                                tint = MarigoldPrimary
+                            )
+                        }
+                        IconButton(
+                            onClick = { onOverridePng(tokId, catTag) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("scene_override_$tokId")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FileUpload,
+                                contentDescription = "Override $tokId with PNG",
+                                tint = PeacockTeal
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VillagePackImporterCard(
+    state: StudioUiState,
+    query: String,
+    onImportClick: () -> Unit,
+    onClearPack: () -> Unit,
+    onAttachAsset: (String) -> Unit,
+    onSelectPackBg: (String) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = StudioSurfaceVariant,
+        border = BorderStroke(
+            1.dp,
+            if (state.villagePackAssets.isNotEmpty()) MarigoldPrimary.copy(alpha = 0.65f) else StudioOutline
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("village_pack_importer_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.ViewInAr, contentDescription = null, tint = PeacockTeal, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "3D Village Pack Importer",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Import phulera_3d_village_pack.json once for offline 2.5D/3D sets & props",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (state.villagePackAssets.isNotEmpty() || state.villagePackBackgrounds.isNotEmpty()) {
+                    IconButton(
+                        onClick = onClearPack,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("clear_village_pack_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Clear 3D Village Pack",
+                            tint = TerracottaSecondary
+                        )
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onImportClick,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("import_village_pack_button")
+            ) {
+                Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Import 3D Village Pack (.json)",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!state.villagePackImportStatus.isNullOrBlank()) {
+                Text(
+                    text = state.villagePackImportStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = PeacockTeal
+                )
+            }
+
+            if (state.villagePackBackgrounds.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    state.villagePackBackgrounds.forEach { bg ->
+                        FilterChip(
+                            selected = state.activeScene?.backgroundId.equals(bg.id, ignoreCase = true),
+                            onClick = { onSelectPackBg(bg.id) },
+                            label = { Text(bg.name, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.testTag("village_pack_bg_${bg.id}")
+                        )
+                    }
+                }
+            }
+
+            val visibleAssets = remember(state.villagePackAssets, query) {
+                if (query.isBlank()) state.villagePackAssets
+                else state.villagePackAssets.filter {
+                    it.name.contains(query, true) ||
+                        it.id.contains(query, true) ||
+                        it.category.contains(query, true) ||
+                        it.slot.contains(query, true)
+                }
+            }
+
+            if (visibleAssets.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    visibleAssets.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pair.forEach { packAsset ->
+                                VillagePackAssetTile(
+                                    asset = packAsset,
+                                    isActive = state.activeLine?.stageObjects?.any { it.equals(packAsset.id, true) } == true ||
+                                        state.activeScene?.stageObjects?.any { it.equals(packAsset.id, true) } == true ||
+                                        state.activeLine?.propId.equals(packAsset.id, true),
+                                    onClick = { onAttachAsset(packAsset.id) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VillagePackAssetTile(
+    asset: VillagePackAsset,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bmp = remember(asset.id, asset.blueprint.rawJson) {
+        VillagePackRepository.getBitmap(asset.id)
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (isActive) Color(0xFF28223C) else StudioObsidian,
+        border = BorderStroke(1.dp, if (isActive) MarigoldPrimary else StudioOutline),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag("village_pack_asset_${asset.id}")
+    ) {
+        Row(
+            modifier = Modifier.padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -826,81 +1363,32 @@ private fun CustomStageAssetRow(
                     .background(StudioSurfaceElevated),
                 contentAlignment = Alignment.Center
             ) {
-                if (bmp != null) {
+                if (bmp != null && !bmp.isRecycled) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
-                        contentDescription = asset.displayName,
+                        contentDescription = asset.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(4.dp)
+                            .padding(3.dp)
                     )
                 } else {
-                    Text(
-                        text = if (asset.isSvg) "SVG" else "PNG",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = PeacockTeal
-                    )
+                    Icon(Icons.Default.ViewInAr, contentDescription = null, tint = PeacockTeal, modifier = Modifier.size(20.dp))
                 }
             }
-
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = asset.assetId,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (isAttached) MarigoldPrimary else MaterialTheme.colorScheme.onSurface,
+                    text = asset.name,
+                    style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${asset.assetCategoryTag} • ${asset.sourceLabel}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (asset.isLearnedAsset) PeacockTeal else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Surface(
-                onClick = onCycleMotion,
-                shape = RoundedCornerShape(8.dp),
-                color = StudioSurfaceElevated,
-                modifier = Modifier.testTag("custom_asset_motion_${asset.assetId}")
-            ) {
-                Text(
-                    text = asset.motionPreset.label,
+                    text = "${asset.category} • ${asset.slot}",
                     style = MaterialTheme.typography.labelSmall,
                     color = PeacockTeal,
                     maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (isAttached) MarigoldPrimary else StudioSurfaceElevated
-            ) {
-                Text(
-                    text = if (isAttached) "Active" else "Use",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isAttached) Color(0xFF1A1200) else MarigoldPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("delete_custom_asset_${asset.assetId}")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = "Delete custom asset ${asset.assetId}",
-                    tint = TerracottaSecondary
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

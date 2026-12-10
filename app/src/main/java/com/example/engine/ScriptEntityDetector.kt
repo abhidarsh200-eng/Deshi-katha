@@ -61,8 +61,16 @@ object ScriptEntityDetector {
         "generator",
         "solar_panel",
         "wifi_router",
+        "cctv_camera",
+        "water_bucket",
         "overhead_wires",
-        "touchscreen_kiosk"
+        "touchscreen_kiosk",
+        "vip_chair",
+        "broken_chair",
+        "office_desk",
+        "biometric_machine",
+        "tea_kettle",
+        "samosa_plate"
     )
 
     fun isStageAssetId(id: String?): Boolean {
@@ -92,7 +100,17 @@ object ScriptEntityDetector {
         val lower = cleaned.lowercase()
         val compact = lower.replace(Regex("[\\s_-]+"), "_")
 
-        // 1. Direct exact ID or exact display-name match against custom rigs + 50-character starter pack
+        // 1. Direct exact ID or exact display-name match against custom rigs first
+        customRigs.firstOrNull { rig ->
+            rig.id.equals(compact, ignoreCase = true) ||
+                rig.name.equals(cleaned, ignoreCase = true) ||
+                rig.id.replace("_", " ").equals(lower, ignoreCase = true)
+        }?.let { return it.id }
+
+        // 1b. Canonical 12-Character Phulera Universe Brain alias match (Hindi + English)
+        PhuleraLoreEngine.resolveCanonicalCharacterId(cleaned)?.let { return it }
+
+        // 1c. Starter pack exact match
         val allRigs = customRigs + CharacterCatalog.starterPack50
         allRigs.firstOrNull { rig ->
             rig.id.equals(compact, ignoreCase = true) ||
@@ -199,6 +217,17 @@ object ScriptEntityDetector {
             it.id.equals(compact, ignoreCase = true) || it.id in compact
         }?.let { return it.id }
 
+        // Exact Master Pro 8 Phulera locations before generic keyword heuristics
+        when (compact) {
+            "peepal_chowk", "peepal_chabutra", "chaupal" -> return "village_chaupal"
+            "panchayat_courtyard", "flag_chabutra", "panchayat_exterior" -> return "panchayat_bhawan"
+            "panchayat_office_inside", "panchayat_office" -> return "panchayat_office_interior"
+            "water_tanki_top", "tanki_top" -> return "water_tanki_market"
+            "khet_haveli", "khet_chaupal" -> return "khet_farm"
+            "pradhan_aangan", "pradhan_ji_aangan" -> return "pradhan_house_aangan"
+            "mandir", "shiv_mandir", "shiva_mandir" -> return "shiva_mandir_chowk"
+        }
+
         return when {
             "atm" in lower || "bank" in lower || "cash machine" in lower ||
                 "एटीएम" in raw || "बैंक" in raw -> "atm_cabin"
@@ -221,7 +250,7 @@ object ScriptEntityDetector {
             "chaupal" in lower || "banyan" in lower || "peepal" in lower || "bargad" in lower ||
                 "चौपाल" in raw || "पीपल" in raw || "बरगद" in raw -> "village_chaupal"
 
-            "khet" in lower || "farm" in lower || "field" in lower || "sarson" in lower || "tubewell" in lower ||
+            "khet" in lower || "farm" in lower || "field" in lower || "sarson" in lower || "tubewell" in lower || "haveli" in lower ||
                 "खेत" in raw || "सरसों" in raw || "ट्यूबवेल" in raw -> "khet_farm"
 
             "gali" in lower || "street" in lower || "alley" in lower || "road" in lower || "mohalla" in lower ||
@@ -230,8 +259,18 @@ object ScriptEntityDetector {
             "bus_stand" in compact || "bus stand" in lower || "bus_adda" in compact ||
                 "बस" in raw || "अड्डा" in raw -> "bus_stand"
 
-            "courtyard" in lower || "aangan" in lower || "verandah" in lower ||
-                "आंगन" in raw || "बरामदा" in raw -> "old_courtyard"
+            "office" in lower || "interior" in lower || "audit" in lower || "दफ्तर" in raw || "ऑफिस" in raw -> "panchayat_office_interior"
+
+            "tanki" in lower || "water_tank" in compact || "market" in lower || "bazaar" in lower ||
+                "टंकी" in raw || "बाजार" in raw -> "water_tanki_market"
+
+            "mandir" in lower || "temple" in lower || "shiva" in lower || "चौक" in raw || "मंदिर" in raw -> "shiva_mandir_chowk"
+
+            ("flag" in lower && "chabutra" in lower) || "tiranga" in lower ||
+                ("panchayat" in lower && ("courtyard" in lower || "bhawan" in lower || "bhavan" in lower)) -> "panchayat_bhawan"
+
+            "pradhan_house" in compact || "pradhan_aangan" in compact || "courtyard" in lower || "aangan" in lower || "verandah" in lower ||
+                "आंगन" in raw || "बरामदा" in raw -> "pradhan_house_aangan"
 
             "police" in lower || "thana" in lower || "chowki" in lower ||
                 "थाना" in raw || "चौकी" in raw || "पुलिस" in raw -> "police_thana"
@@ -243,19 +282,31 @@ object ScriptEntityDetector {
         }
     }
 
+    private val NIGHT_WORD_REGEX = Regex("\\b(night|raat|midnight|andhera|starlight|moonlight)\\b", RegexOption.IGNORE_CASE)
+    private val EVENING_WORD_REGEX = Regex("\\b(evening|sunset|dusk|shaam|sandhya|twilight)\\b", RegexOption.IGNORE_CASE)
+    private val RAIN_WORD_REGEX = Regex("\\b(rain|monsoon|storm|baarish|barish|toofan)\\b", RegexOption.IGNORE_CASE)
+    private val DAY_WORD_REGEX = Regex("\\b(day|daylight|morning|afternoon|sunny|subah|dopahar|din)\\b", RegexOption.IGNORE_CASE)
+
     /**
      * Resolves an exact LightingMode from English or Hindi lighting cues.
+     * Uses strict word boundaries so words like "baraat" or "gujarat" never falsely trigger NIGHT!
      */
     fun resolveLightingMode(rawLight: String?): LightingMode {
         val raw = rawLight?.trim().orEmpty()
+        if (raw.isBlank()) return LightingMode.DAY
         val lower = raw.lowercase()
+        if (lower == "day" || lower == "daylight" || lower == "morning" || lower == "sunny") {
+            return LightingMode.DAY
+        }
         return when {
-            "rain" in lower || "monsoon" in lower || "storm" in lower || "baarish" in lower ||
+            RAIN_WORD_REGEX.containsMatchIn(lower) ||
                 "बारिश" in raw || "तूफान" in raw -> LightingMode.RAIN
-            "night" in lower || "raat" in lower || "midnight" in lower || "andhera" in lower ||
+            NIGHT_WORD_REGEX.containsMatchIn(lower) ||
                 "रात" in raw || "अंधेरा" in raw -> LightingMode.NIGHT
-            "evening" in lower || "sunset" in lower || "dusk" in lower || "shaam" in lower ||
+            EVENING_WORD_REGEX.containsMatchIn(lower) ||
                 "शाम" in raw || "संध्या" in raw -> LightingMode.EVENING
+            DAY_WORD_REGEX.containsMatchIn(lower) ||
+                "दिन" in raw || "सुबह" in raw || "दोपहर" in raw -> LightingMode.DAY
             else -> LightingMode.DAY
         }
     }
@@ -303,10 +354,18 @@ object ScriptEntityDetector {
             key == "generator" || "genset" in key || "जनरेटर" in raw -> "generator"
             key == "solar_panel" || "solar" in key || "सोलर" in raw -> "solar_panel"
             key == "wifi_router" || "router" in key || "wifi" in key -> "wifi_router"
+            key == "cctv_camera" || "cctv" in key || "camera" in key -> "cctv_camera"
+            key == "water_bucket" || "balti" in key || "bucket" in key || "बाल्टी" in raw -> "water_bucket"
             key == "overhead_wires" || "wires" in key -> "overhead_wires"
             key == "touchscreen_kiosk" || "kiosk" in key -> "touchscreen_kiosk"
+            key == "vip_chair" || ("vip" in key && "chair" in key) || "pradhan_chair" in key -> "vip_chair"
+            key == "broken_chair" || "tuti_kursi" in key || ("broken" in key && "chair" in key) -> "broken_chair"
+            key == "office_desk" || "panchayat_desk" in key || "office_table" in key -> "office_desk"
+            key == "biometric_machine" || ("biometric" in key && "error" !in key) || "thumb_scanner" in key -> "biometric_machine"
+            key == "tea_kettle" || "kettle" in key || "chai_kettle" in key -> "tea_kettle"
+            key == "samosa_plate" || "samosa" in key -> "samosa_plate"
 
-            // 15 Standardized Hand Props (ONLY when explicitly tagged!)
+            // 19 Standardized Hand Props (ONLY when explicitly tagged!)
             key == "chai_cup" || key == "tea_cup" || key == "kulhad" || "chai" in key || "tea" in key || "चाय" in raw -> "chai_cup"
             key == "govt_file" || key == "sarkari_file" || "file" in key || "register" in key || "फाइल" in raw -> "govt_file"
             key == "lantern" || key == "lalten" || "lamp" in key || "लालटेन" in raw -> "lantern"
@@ -321,6 +380,10 @@ object ScriptEntityDetector {
             key == "cash_bundle" || "cash" in key || "money" in key || "rupee" in key || "पैसा" in raw -> "cash_bundle"
             key == "sweets_box" || "mithai" in key || "laddu" in key || "मिठाई" in raw -> "sweets_box"
             key == "clipboard" || "checklist" in key -> "clipboard"
+            key == "dhaniya_mirchi" || "dhaniya" in key || "mirchi" in key || "धनिया" in raw -> "dhaniya_mirchi"
+            key == "chappal" || "slipper" in key || "sandal" in key || "चप्पल" in raw -> "chappal"
+            key == "english_notice" || "notice" in key || "letter_notice" in key -> "english_notice"
+            key == "biometric_error" || ("biometric" in key && "error" in key) || "error_prompt" in key -> "biometric_error"
             else -> null
         }
     }

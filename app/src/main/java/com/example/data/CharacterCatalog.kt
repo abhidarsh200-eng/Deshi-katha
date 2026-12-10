@@ -11,7 +11,14 @@ import org.json.JSONObject
 
 object CharacterCatalog {
 
-    private fun hex(value: String): Int = Color.parseColor(value)
+    private fun hex(value: String): Int {
+        val clean = value.trim().removePrefix("#")
+        return when (clean.length) {
+            6 -> (0xFF000000L or clean.toLong(16)).toInt()
+            8 -> clean.toLong(16).toInt()
+            else -> 0xFFD99B66.toInt()
+        }
+    }
 
     private data class SeedSpec(
         val id: String,
@@ -33,35 +40,48 @@ object CharacterCatalog {
         val wScale: Float = 1.0f,
         val pitch: Float = 1.0f,
         val rate: Float = 1.0f,
-        val prop: String? = null
+        val prop: String? = null,
+        val checkered: Boolean = false,
+        val greyStreaks: Boolean = false,
+        val shoulderGamchha: Boolean = false,
+        val neckGamchha: Boolean = false,
+        val sunglasses: Boolean = false,
+        val bangles: Boolean = false,
+        val earrings: Boolean = false,
+        val floralPrint: Boolean = false,
+        val sharpBindi: Boolean = false
     )
 
     val starterPack50: List<CharacterRig> = listOf(
-        // 1–10: Core Panchayat Ensemble
-        SeedSpec("pradhan_ji", "Pradhan Ji", "Village Headman", "Authoritative yet sentimental", "#D99B66", "#F4EFE6", "#E6DCCB", "#C84B31", "#3D3A39", HairStyle.BALDING_SIDE, Headgear.NONE, MustacheStyle.BUSHY, OutfitStyle.NEHRU_JACKET, false, false, 1.02f, 1.15f, 0.82f, 0.94f, "mic_loudspeaker"),
-        SeedSpec("sachiv_ji", "Sachiv Ji", "Panchayat Secretary", "Deadpan city MBA graduate", "#E2AB7A", "#6A8CAF", "#2F3A4A", "#D9822B", "#1E1C1A", HairStyle.SHORT_PARTED, Headgear.NONE, MustacheStyle.STUBBLE, OutfitStyle.SHIRT_PANTS, true, false, 1.05f, 0.94f, 1.0f, 1.0f, "govt_file"),
-        SeedSpec("vikas", "Vikas", "Office Assistant", "Loyal, earnest, always helpful", "#C98957", "#E6B655", "#3C4654", "#2B7A78", "#1F1D1C", HairStyle.FULL_CURLY, Headgear.NONE, MustacheStyle.PENCIL, OutfitStyle.SHIRT_PANTS, false, false, 0.96f, 0.92f, 1.16f, 1.06f, "tea_cup"),
-        SeedSpec("banrakas", "Banrakas (Bhushan)", "Local Troublemaker", "Sarcastic opposition leader", "#BA7C4B", "#A64B2A", "#EFE6D5", "#E8AA42", "#242220", HairStyle.SLICK_BACK, Headgear.NONE, MustacheStyle.HANDLEBAR, OutfitStyle.KURTA_PYJAMA, false, false, 0.99f, 0.98f, 1.12f, 1.08f, "jhola"),
-        SeedSpec("prahlad_cha", "Prahlad Cha", "Up-Pradhan", "Warm-hearted gentle giant", "#B67646", "#D6CFC2", "#B5AC9D", "#7A4419", "#5B5754", HairStyle.GREY_ELDER, Headgear.NONE, MustacheStyle.FULL_BEARD, OutfitStyle.KURTA_DHOTI, false, false, 1.06f, 1.18f, 0.78f, 0.90f, "lalten"),
-        SeedSpec("manju_devi", "Manju Devi", "Official Pradhan", "No-nonsense sharp matriarch", "#DBA06D", "#C83E4D", "#F4B942", "#7C1D28", "#221E1D", HairStyle.BUN_SAREE, Headgear.SAREE_PALLU, MustacheStyle.NONE, OutfitStyle.SAREE, false, true, 0.94f, 0.98f, 1.28f, 0.98f, "tea_cup"),
+        // 1–14: Authentic 12+ Core Phulera Panchayat Universe Cast
+        SeedSpec("pradhan_ji", "Pradhan Ji", "Pradhan Pati (Brij Bhushan)", "Tan collared kurta-shirt, grey-black mustache, striped shoulder gamchha", "#D99B66", "#EFE4CE", "#DDD2BC", "#C2410C", "#3A3735", HairStyle.SHORT_PARTED, Headgear.NONE, MustacheStyle.BUSHY, OutfitStyle.KURTA_PYJAMA, false, false, 1.01f, 1.14f, 0.82f, 0.94f, null, greyStreaks = true, shoulderGamchha = true),
+        SeedSpec("sachiv_ji", "Sachiv Ji", "Panchayat Secretary (Abhishek)", "Blue checkered collared shirt, dark grey trousers, optional round glasses", "#E2AB7A", "#5B9BD5", "#374151", "#1E3A5F", "#1E1C1A", HairStyle.SHORT_PARTED, Headgear.NONE, MustacheStyle.STUBBLE, OutfitStyle.SHIRT_PANTS, true, false, 1.03f, 0.94f, 1.0f, 1.0f, "govt_file", checkered = true),
+        SeedSpec("vikas", "Vikas Shukla", "Office Assistant", "Mustard-tan collared shirt, side-parted hair, thin mustache", "#C98957", "#D49B27", "#334155", "#92400E", "#1F1D1C", HairStyle.SHORT_PARTED, Headgear.NONE, MustacheStyle.PENCIL, OutfitStyle.SHIRT_PANTS, false, false, 0.96f, 0.92f, 1.16f, 1.06f, "tea_cup"),
+        SeedSpec("banrakas", "Banrakas (Bhushan)", "Opposition Leader", "Olive-green shirt, checkered neck gamchha, receding hairline, sly smirk", "#BA7C4B", "#556B2F", "#2E3440", "#B91C1C", "#242220", HairStyle.RECEDING, Headgear.NONE, MustacheStyle.STUBBLE, OutfitStyle.SHIRT_PANTS, false, false, 0.99f, 0.98f, 1.12f, 1.08f, "govt_file", neckGamchha = true),
+        SeedSpec("prahlad_cha", "Prahlad Cha", "Up-Pradhan (Prahlad Pandey)", "Heavy build, beige-olive kurta, neck shawl, thick beard and mustache", "#B67646", "#B8B094", "#D6CEBA", "#6E5A44", "#57534E", HairStyle.GREY_ELDER, Headgear.MUFFLER, MustacheStyle.FULL_BEARD, OutfitStyle.KURTA_DHOTI, false, false, 1.04f, 1.24f, 0.78f, 0.90f, null, greyStreaks = true, neckGamchha = true),
+        SeedSpec("manju_devi", "Manju Devi", "Official Pradhan", "Bright pink/saffron printed saree with pallu, red bindi, gold bangles", "#DBA06D", "#EC4899", "#F59E0B", "#FB923C", "#221E1D", HairStyle.BUN_SAREE, Headgear.SAREE_PALLU, MustacheStyle.NONE, OutfitStyle.SAREE, false, true, 0.94f, 0.98f, 1.28f, 0.98f, null, bangles = true, floralPrint = true),
+        SeedSpec("kranti_devi", "Kranti Devi", "Opposition Matriarch", "Bold red/magenta saree with pallu, sharp bindi, fierce raised eyebrows", "#CE9260", "#BE185D", "#FACC15", "#DC2626", "#241F1E", HairStyle.BUN_SAREE, Headgear.SAREE_PALLU, MustacheStyle.NONE, OutfitStyle.SAREE, false, true, 0.95f, 1.02f, 1.26f, 1.06f, null, sharpBindi = true, bangles = true),
+        SeedSpec("binod", "Binod", "Phulera Villager", "Mustard-yellow kurta, turquoise/teal head-gamchha safa, thick mustache", "#B97A4B", "#EAB308", "#E5DEC9", "#0D9488", "#23201E", HairStyle.SHORT_PARTED, Headgear.GAMCHA_HEAD, MustacheStyle.BUSHY, OutfitStyle.KURTA_PYJAMA, false, false, 0.95f, 0.89f, 1.14f, 1.04f, null),
+        SeedSpec("madhav", "Madhav Jasoos", "Banrakas Sidekick", "Brown check shirt, beard & mustache, sneaky side-eye", "#B67648", "#7C4A2D", "#27272A", "#3B1D0E", "#1F1D1C", HairStyle.SLICK_BACK, Headgear.NONE, MustacheStyle.FULL_BEARD, OutfitStyle.SHIRT_PANTS, false, false, 0.96f, 0.91f, 1.10f, 1.08f, null, checkered = true),
+        SeedSpec("bdo_sudhir", "BDO Sudhir Jaiswal", "Block Development Officer", "Formal stern safari-suit officer", "#D89E6E", "#C8BFA8", "#8C826E", "#4A443B", "#3B3836", HairStyle.SHORT_PARTED, Headgear.NONE, MustacheStyle.PENCIL, OutfitStyle.SHIRT_PANTS, true, false, 1.02f, 1.02f, 0.90f, 0.95f, "govt_file"),
         SeedSpec("gaon_ki_chachi", "Gaon Ki Chachi", "Neighborhood Gossip", "Knows every secret in 5 minutes", "#C98B5A", "#2A8C82", "#F2C14E", "#B8336A", "#464240", HairStyle.BUN_SAREE, Headgear.SAREE_PALLU, MustacheStyle.NONE, OutfitStyle.SAREE, true, true, 0.92f, 1.06f, 1.38f, 1.12f, "jhola"),
         SeedSpec("chaiwala", "Chotu Chaiwala", "Tapri Owner", "Philosophical tea brewer", "#B87A4B", "#D97724", "#4A443F", "#F2E2BA", "#1C1A18", HairStyle.SPIKY_YOUTH, Headgear.GAMCHA_HEAD, MustacheStyle.NONE, OutfitStyle.VEST_GAMCHA, false, false, 0.90f, 0.88f, 1.24f, 1.14f, "tea_cup"),
         SeedSpec("postman", "Postman Ramu", "Village Dakia", "Reads postcards before delivering", "#C48453", "#8B7D6B", "#5C5246", "#B33A3A", "#2C2927", HairStyle.SHORT_PARTED, Headgear.GANDHI_TOPI, MustacheStyle.PENCIL, OutfitStyle.KHAKI_UNIFORM, true, false, 0.98f, 0.92f, 1.05f, 1.04f, "cycle"),
-        SeedSpec("police_constable", "Constable Tiwari", "Thana Daroga", "Overdramatic law enforcer", "#B97A4A", "#A89060", "#7D6B44", "#B71C1C", "#1E1C1A", HairStyle.SHORT_PARTED, Headgear.POLICE_CAP, MustacheStyle.HANDLEBAR, OutfitStyle.KHAKI_UNIFORM, false, false, 1.04f, 1.12f, 0.86f, 0.95f, "govt_file"),
+        SeedSpec("police_constable", "SI Sanjay Yadav", "Police Sub-Inspector", "Khaki police uniform, peaked cap, stern mustache & wooden lathi", "#B97A4A", "#A89060", "#7D6B44", "#991B1B", "#1E1C1A", HairStyle.SHORT_PARTED, Headgear.POLICE_CAP, MustacheStyle.HANDLEBAR, OutfitStyle.KHAKI_UNIFORM, false, false, 1.04f, 1.12f, 0.86f, 0.95f, "lathi"),
 
-        // 11–20: Officials & Village Leaders
+        // 15–24: Officials & Village Leaders
         SeedSpec("school_master", "Master Shukla", "Primary Teacher", "Strict grammar police", "#D79966", "#ECE5D8", "#5E5A54", "#3E5C76", "#66625E", HairStyle.BALDING_SIDE, Headgear.NONE, MustacheStyle.BUSHY, OutfitStyle.KURTA_PYJAMA, true, false, 1.0f, 0.95f, 0.92f, 0.92f, "govt_file"),
         SeedSpec("sarpanch", "Sarpanch Ji", "Elder Mediator", "Delivers dramatic verdicts", "#C1804E", "#F5EFE0", "#DCD2BE", "#D96B27", "#7D7975", HairStyle.GREY_ELDER, Headgear.PAGDI_TURBAN, MustacheStyle.HANDLEBAR, OutfitStyle.KURTA_DHOTI, false, false, 1.03f, 1.14f, 0.80f, 0.88f, "mic_loudspeaker"),
         SeedSpec("patwari_babu", "Patwari Babu", "Land Record Officer", "Loses files mysteriously", "#CFA072", "#C4C9B0", "#4A4E4D", "#8F3939", "#3B3836", HairStyle.SLICK_BACK, Headgear.NONE, MustacheStyle.PENCIL, OutfitStyle.SHIRT_PANTS, true, false, 0.97f, 1.08f, 0.96f, 0.95f, "govt_file"),
         SeedSpec("bdo_madam", "BDO Madam", "Block Officer", "Surprise inspection queen", "#E4AE7F", "#4B6584", "#F7F1E3", "#D1A13D", "#1E1B1A", HairStyle.BUN_SAREE, Headgear.NONE, MustacheStyle.NONE, OutfitStyle.SAREE, true, true, 1.0f, 0.92f, 1.20f, 1.04f, "govt_file"),
-        SeedSpec("mla_vidhayak", "Vidhayak Ji", "Local Politician", "All promises, zero delivery", "#CB8B59", "#F7F3E9", "#D7CBB8", "#FF9933", "#363331", HairStyle.SLICK_BACK, Headgear.NONE, MustacheStyle.BUSHY, OutfitStyle.NEHRU_JACKET, true, false, 1.05f, 1.18f, 0.84f, 0.92f, "mic_loudspeaker"),
+        SeedSpec("mla_vidhayak", "MLA Chandrakishore", "Local Vidhayak", "White kurta, olive-black Nehru jacket, dark aviator sunglasses", "#CB8B59", "#FAF8F2", "#EFEAE0", "#1E2620", "#363331", HairStyle.SLICK_BACK, Headgear.NONE, MustacheStyle.BUSHY, OutfitStyle.NEHRU_JACKET, true, false, 1.06f, 1.18f, 0.84f, 0.92f, "mic_loudspeaker", sunglasses = true),
         SeedSpec("gram_sevak", "Gram Sevak Mohan", "Survey Clerk", "Counts goats with clipboard", "#C28352", "#7C9A92", "#3A4448", "#E0A458", "#252321", HairStyle.SHORT_PARTED, Headgear.NONE, MustacheStyle.STUBBLE, OutfitStyle.SHIRT_PANTS, false, false, 0.98f, 0.95f, 1.04f, 1.02f, "govt_file"),
         SeedSpec("tehsildar", "Tehsildar Sahab", "Revenue Officer", "Talks in pure bureaucracy", "#D59969", "#8E9AAF", "#2B2D42", "#C9A227", "#524E4B", HairStyle.BALDING_SIDE, Headgear.NONE, MustacheStyle.BUSHY, OutfitStyle.NEHRU_JACKET, true, false, 1.02f, 1.06f, 0.88f, 0.90f, "govt_file"),
         SeedSpec("anganwadi_didi", "Anganwadi Didi", "Health Worker", "Energetic community organizer", "#D89A67", "#E07A5F", "#F2CC8F", "#3D405B", "#231F1E", HairStyle.BUN_SAREE, Headgear.SAREE_PALLU, MustacheStyle.NONE, OutfitStyle.SAREE, false, true, 0.95f, 0.95f, 1.30f, 1.06f, "jhola"),
         SeedSpec("panchayat_peon", "Peon Kallu", "Office Runner", "Naps on office bench", "#B37547", "#98A886", "#464F41", "#D98E32", "#2C2A28", HairStyle.FULL_CURLY, Headgear.GANDHI_TOPI, MustacheStyle.STUBBLE, OutfitStyle.KURTA_PYJAMA, false, false, 0.93f, 0.94f, 1.08f, 0.96f, "tea_cup"),
         SeedSpec("sarpanch_patni", "Sarpanch Patni", "Elder Advisor", "Steers meetings from behind", "#DFA473", "#8E3B46", "#F4D35E", "#EE964B", "#4F4B49", HairStyle.BUN_SAREE, Headgear.SAREE_PALLU, MustacheStyle.NONE, OutfitStyle.SAREE, false, true, 0.94f, 1.04f, 1.24f, 0.96f, "lalten"),
 
-        // 21–30: Shopkeepers & Skilled Villagers
+        // 25–34: Shopkeepers & Skilled Villagers
         SeedSpec("halwai_ji", "Halwai Ji", "Sweets Master", "Guards jalebi syrup recipe", "#C78756", "#F4EBD0", "#D9C7A3", "#E65100", "#3B3734", HairStyle.BALDING_SIDE, Headgear.GAMCHA_HEAD, MustacheStyle.BUSHY, OutfitStyle.VEST_GAMCHA, false, false, 1.0f, 1.22f, 0.85f, 0.95f, "tea_cup"),
         SeedSpec("barber_pappu", "Pappu Nai", "Village Barber", "Talks non-stop while cutting", "#BF7F4E", "#5B8FB9", "#301E67", "#F2C14E", "#1A1817", HairStyle.SPIKY_YOUTH, Headgear.NONE, MustacheStyle.PENCIL, OutfitStyle.SHIRT_PANTS, false, false, 0.95f, 0.90f, 1.18f, 1.16f, "jhola"),
         SeedSpec("electrician_munna", "Munna Bijli", "Lineman", "Fixes transformer with chappal", "#B57647", "#D9A05B", "#3B4252", "#E63946", "#1F1D1B", HairStyle.FULL_CURLY, Headgear.GAMCHA_HEAD, MustacheStyle.STUBBLE, OutfitStyle.SHIRT_PANTS, false, false, 0.97f, 0.94f, 1.12f, 1.10f, "lalten"),
@@ -73,7 +93,7 @@ object CharacterCatalog {
         SeedSpec("cycle_mechanic", "Raju Puncture", "Cycle Repairman", "Diagnoses life via tire tubes", "#B97B4C", "#4F6D7A", "#2B3A42", "#F4A261", "#1E1C1A", HairStyle.SPIKY_YOUTH, Headgear.GAMCHA_HEAD, MustacheStyle.STUBBLE, OutfitStyle.VEST_GAMCHA, false, false, 0.94f, 0.92f, 1.15f, 1.08f, "cycle"),
         SeedSpec("mobile_mintu", "Mintu Mobile", "Tech Guru", "Installs WhatsApp for whole gaon", "#D19464", "#3A86FF", "#232946", "#FF006E", "#181716", HairStyle.SPIKY_YOUTH, Headgear.NONE, MustacheStyle.NONE, OutfitStyle.SHIRT_PANTS, true, false, 0.95f, 0.89f, 1.22f, 1.16f, "mic_loudspeaker"),
 
-        // 31–40: Rural Professionals & Quirky Characters
+        // 35–44: Rural Professionals & Quirky Characters
         SeedSpec("doctor_sahab", "Doctor Sahab", "PHC Doctor", "Prescribes paracetamol for all", "#E0A878", "#F4F6F8", "#3D5A80", "#E63946", "#3D3A38", HairStyle.SHORT_PARTED, Headgear.NONE, MustacheStyle.PENCIL, OutfitStyle.SHIRT_PANTS, true, false, 1.02f, 0.96f, 0.94f, 0.98f, "govt_file"),
         SeedSpec("compounder_raju", "Compounder Raju", "Clinic Assistant", "Scares patients with big syringe", "#C88958", "#8AB17D", "#264653", "#E9C46A", "#22201E", HairStyle.SLICK_BACK, Headgear.NONE, MustacheStyle.STUBBLE, OutfitStyle.SHIRT_PANTS, false, false, 0.98f, 0.94f, 1.10f, 1.06f, "jhola"),
         SeedSpec("pandit_ji", "Pandit Ji", "Astrologer & Priest", "Checks muhurat for switching on fan", "#DBA16F", "#F4A261", "#F4EFE6", "#D62828", "#6C6864", HairStyle.BALDING_SIDE, Headgear.PAGDI_TURBAN, MustacheStyle.BUSHY, OutfitStyle.KURTA_DHOTI, false, false, 0.99f, 1.08f, 0.88f, 0.90f, "lalten"),
@@ -85,7 +105,7 @@ object CharacterCatalog {
         SeedSpec("cable_operator", "Rinku Cable", "Dish TV Guy", "Cuts signal when angry", "#C58655", "#457B9D", "#1D3557", "#E63946", "#1D1B1A", HairStyle.SPIKY_YOUTH, Headgear.NONE, MustacheStyle.STUBBLE, OutfitStyle.SHIRT_PANTS, false, false, 0.97f, 0.93f, 1.14f, 1.08f, "cycle"),
         SeedSpec("sugarcane_farmer", "Kisan Kaka", "Sugarcane Grower", "Philosopher of monsoon rains", "#AE7042", "#D4A373", "#FAEDCD", "#606C38", "#5E5A56", HairStyle.GREY_ELDER, Headgear.PAGDI_TURBAN, MustacheStyle.FULL_BEARD, OutfitStyle.KURTA_DHOTI, false, false, 1.01f, 1.05f, 0.84f, 0.92f, "tractor"),
 
-        // 41–50: Extended Comedy Cast
+        // 45–54: Extended Comedy Cast
         SeedSpec("pahalwan", "Dara Pahalwan", "Akhada Wrestler", "Soft-hearted muscle mountain", "#B57546", "#D62828", "#F77F00", "#FCBF49", "#1B1918", HairStyle.SHORT_PARTED, Headgear.NONE, MustacheStyle.HANDLEBAR, OutfitStyle.VEST_GAMCHA, false, false, 1.10f, 1.28f, 0.72f, 0.88f, "handpump"),
         SeedSpec("bus_conductor", "Kallu Conductor", "Roadways Staff", "Whistles to stop arguments", "#C08151", "#7F8C8D", "#34495E", "#F39C12", "#2D2A28", HairStyle.SHORT_PARTED, Headgear.GANDHI_TOPI, MustacheStyle.BUSHY, OutfitStyle.KHAKI_UNIFORM, false, false, 1.0f, 1.02f, 1.02f, 1.10f, "jhola"),
         SeedSpec("newspaper_hawker", "Bittu Paperwala", "Morning News Boy", "Shouts breaking news loudly", "#CA8B5A", "#F4A261", "#264653", "#E76F51", "#1B1A19", HairStyle.SPIKY_YOUTH, Headgear.NONE, MustacheStyle.NONE, OutfitStyle.SHIRT_PANTS, false, false, 0.89f, 0.86f, 1.28f, 1.18f, "cycle"),
@@ -95,7 +115,8 @@ object CharacterCatalog {
         SeedSpec("chakki_wala", "Chakki Chacha", "Flour Mill Owner", "Covered in dramatic flour dust", "#CFA078", "#E5E5E5", "#A5A58D", "#6B705C", "#9E9A96", HairStyle.GREY_ELDER, Headgear.GAMCHA_HEAD, MustacheStyle.BUSHY, OutfitStyle.KURTA_DHOTI, false, false, 1.0f, 1.12f, 0.86f, 0.92f, "jhola"),
         SeedSpec("village_reporter", "Reporter Aajtakia", "Local YouTuber", "Sticks mic in everyone's face", "#D69868", "#E63946", "#1D3557", "#F1FAEE", "#1D1B1A", HairStyle.SLICK_BACK, Headgear.NONE, MustacheStyle.STUBBLE, OutfitStyle.NEHRU_JACKET, true, false, 1.0f, 0.95f, 1.12f, 1.18f, "mic_loudspeaker"),
         SeedSpec("city_bunty", "Bunty From Delhi", "Visiting Cousin", "Complains about WiFi nonstop", "#E6B284", "#F72585", "#3A0CA3", "#4CC9F0", "#191716", HairStyle.SPIKY_YOUTH, Headgear.NONE, MustacheStyle.NONE, OutfitStyle.SHIRT_PANTS, true, false, 1.01f, 0.90f, 1.16f, 1.14f, "tea_cup"),
-        SeedSpec("rinki_ji", "Rinki", "Pradhan's Daughter", "Sharp-witted voice of reason", "#E5B082", "#38A3A5", "#F9C74F", "#F3722C", "#1F1B1A", HairStyle.BUN_SAREE, Headgear.NONE, MustacheStyle.NONE, OutfitStyle.SAREE, false, true, 0.95f, 0.89f, 1.34f, 1.04f, "tea_cup")
+        SeedSpec("rinki_ji", "Rinki Dubey", "Pradhan's Daughter", "Maroon/red kurti with white print, long dark open hair, small earrings", "#E5B082", "#9F1239", "#F8F0E5", "#FFFDF9", "#1C1818", HairStyle.LONG_OPEN, Headgear.NONE, MustacheStyle.NONE, OutfitStyle.KURTI_SALWAR, false, true, 0.95f, 0.89f, 1.34f, 1.04f, "tea_cup", earrings = true, floralPrint = true),
+        SeedSpec("extra_villager", "Extra Villager", "Phulera Resident", "Curious bystander with gamcha & opinions", "#C48453", "#4B8673", "#ECE2D0", "#D97706", "#231F1E", HairStyle.SHORT_PARTED, Headgear.GAMCHA_HEAD, MustacheStyle.PENCIL, OutfitStyle.KURTA_PYJAMA, false, false, 0.98f, 0.96f, 1.04f, 1.02f, "tea_cup")
     ).map { spec ->
         CharacterRig(
             id = spec.id,
@@ -118,6 +139,15 @@ object CharacterCatalog {
             voicePitch = spec.pitch,
             voiceRate = spec.rate,
             defaultPropId = spec.prop,
+            hasCheckeredPattern = spec.checkered,
+            hasGreyStreaks = spec.greyStreaks,
+            hasShoulderGamchha = spec.shoulderGamchha,
+            hasNeckGamchha = spec.neckGamchha,
+            hasSunglasses = spec.sunglasses,
+            hasBangles = spec.bangles,
+            hasEarrings = spec.earrings,
+            hasFloralPrint = spec.floralPrint,
+            hasSharpBindi = spec.sharpBindi,
             parts = RigPartSlots(
                 head = "${spec.id}_head",
                 eyes = "eyes_auto_blink",
@@ -133,7 +163,9 @@ object CharacterCatalog {
     }
 
     fun findById(id: String, customRigs: List<CharacterRig> = emptyList()): CharacterRig {
-        return customRigs.firstOrNull { it.id.equals(id, ignoreCase = true) }
+        val canonicalId = com.example.engine.PhuleraLoreEngine.resolveCanonicalCharacterId(id) ?: id
+        return customRigs.firstOrNull { it.id.equals(id, ignoreCase = true) || it.id.equals(canonicalId, ignoreCase = true) }
+            ?: starterPack50.firstOrNull { it.id.equals(canonicalId, ignoreCase = true) }
             ?: starterPack50.firstOrNull { it.id.equals(id, ignoreCase = true) }
             ?: starterPack50.firstOrNull { it.name.contains(id, ignoreCase = true) }
             ?: starterPack50.first()

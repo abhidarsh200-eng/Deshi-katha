@@ -63,9 +63,17 @@ object StoryPropEngine {
         MUSTARD_FIELD("mustard_field", setOf("sarson")),
         GENERATOR("generator", setOf("genset")),
         SOLAR_PANEL("solar_panel", setOf("solar")),
-        WIFI_ROUTER("wifi_router", setOf("router")),
+        WIFI_ROUTER("wifi_router", setOf("router", "wifi")),
+        CCTV_CAMERA("cctv_camera", setOf("cctv", "security_camera")),
+        WATER_BUCKET("water_bucket", setOf("balti", "metal_bucket", "water_balti", "bucket")),
         OVERHEAD_WIRES("overhead_wires", setOf("wires")),
-        TOUCHSCREEN_KIOSK("touchscreen_kiosk", setOf("kiosk"));
+        TOUCHSCREEN_KIOSK("touchscreen_kiosk", setOf("kiosk")),
+        VIP_CHAIR("vip_chair", setOf("chair", "pradhan_chair", "throne_chair", "revolving_chair")),
+        BROKEN_CHAIR("broken_chair", setOf("tuti_kursi", "snapped_chair", "damaged_chair")),
+        OFFICE_DESK("office_desk", setOf("panchayat_desk", "office_table", "desk", "table")),
+        BIOMETRIC_MACHINE("biometric_machine", setOf("thumb_scanner", "biometric_scanner", "biometric", "biometric_stand", "attendance_machine")),
+        TEA_KETTLE("tea_kettle", setOf("chai_kettle", "kettle", "kettle_tray")),
+        SAMOSA_PLATE("samosa_plate", setOf("samosa", "samosas", "snack_plate"));
 
         fun matches(rawId: String): Boolean {
             val clean = rawId.trim().lowercase().replace('-', '_').replace(' ', '_')
@@ -73,17 +81,43 @@ object StoryPropEngine {
         }
     }
 
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+    data class ResolvedBlueprintStageElement(
+        val id: String,
+        val displayLabel: String,
+        val slot: String,
+        val scale: Float,
+        val blueprint: VectorBlueprintEngine.VectorBlueprint,
+        val alpha: Float
+    )
+
+    data class UnmatchedStageToken(
+        val id: String,
+        val label: String,
+        val alpha: Float
+    )
+
+    private class PropRenderScratch {
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+        val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        isFakeBoldText = true
-        textAlign = Paint.Align.CENTER
+
+    private val threadScratch = object : ThreadLocal<PropRenderScratch>() {
+        override fun initialValue(): PropRenderScratch = PropRenderScratch()
     }
-    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    private val fillPaint: Paint get() = threadScratch.get()!!.fillPaint
+    private val strokePaint: Paint get() = threadScratch.get()!!.strokePaint
+    private val labelPaint: Paint get() = threadScratch.get()!!.labelPaint
+    private val bitmapPaint: Paint get() = threadScratch.get()!!.bitmapPaint
 
     /**
      * Keyword-based hand prop guessing is permanently disabled for broadcast discipline.
@@ -110,9 +144,11 @@ object StoryPropEngine {
             }
         }
         activeLine?.propId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }?.let { propToken ->
+            val packAsset = com.example.data.VillagePackRepository.getAsset(propToken)
             val reg = CustomAssetRepository.getRegisteredAsset(propToken)
-            val isDedicatedHandProp = reg?.assetCategoryTag == "prop" ||
-                AutoAssetDesigner.isBuiltInKnownAsset(propToken, "prop") && !ScriptEntityDetector.isStageAssetId(propToken)
+            val isDedicatedHandProp = packAsset?.slot?.equals("hand", ignoreCase = true) == true ||
+                reg?.assetCategoryTag == "prop" ||
+                (AutoAssetDesigner.isBuiltInKnownAsset(propToken, "prop") && !ScriptEntityDetector.isStageAssetId(propToken))
             if (!isDedicatedHandProp) {
                 ordered.add(propToken)
             }
@@ -127,7 +163,8 @@ object StoryPropEngine {
     fun resolveActiveStageElements(
         scene: ComedyScene,
         activeLine: DialogueLine?,
-        timeSec: Float
+        timeSec: Float,
+        skipHandledBy3DEngine: Boolean = false
     ): List<Pair<StageStoryElement, Float>> {
         val tokens = collectExplicitStageTokens(scene, activeLine)
         if (tokens.isEmpty()) return emptyList()
@@ -137,8 +174,16 @@ object StoryPropEngine {
 
         val seen = linkedSetOf<StageStoryElement>()
         tokens.forEach { token ->
+            val norm = CustomAssetRepository.normalizeAssetId(token)
+            val reg = CustomAssetRepository.getRegisteredAsset(norm)
+            val hasUserPngOverride = reg != null && !reg.isLearnedAsset
+            val packOverride = com.example.data.VillagePackRepository.getAsset(norm)
+            if (hasUserPngOverride || packOverride != null) return@forEach
             val matched = StageStoryElement.entries.firstOrNull { it.matches(token) }
             if (matched != null) {
+                if (skipHandledBy3DEngine && Village3DEngine.handlesStageObjectId(matched.explicitId)) {
+                    return@forEach
+                }
                 seen.add(matched)
             }
         }
@@ -146,7 +191,75 @@ object StoryPropEngine {
     }
 
     /**
-     * Resolves any user-uploaded PNG/SVG custom assets referenced in `stage_objects` or `prop`.
+     * Resolves Village Pack 3D blueprints + AI-generated declarative `VectorBlueprint`s
+     * for explicit `stage_objects` / `prop` tokens.
+     */
+    fun resolveBlueprintStageElements(
+        scene: ComedyScene,
+        activeLine: DialogueLine?,
+        timeSec: Float,
+        skipHandledBy3DEngine: Boolean = false
+    ): List<ResolvedBlueprintStageElement> {
+        val tokens = collectExplicitStageTokens(scene, activeLine)
+        if (tokens.isEmpty()) return emptyList()
+
+        val alpha = computeElementEnvelopeAlpha(scene, activeLine, timeSec)
+        if (alpha <= 0.02f) return emptyList()
+
+        val resolved = mutableListOf<ResolvedBlueprintStageElement>()
+        val seenIds = hashSetOf<String>()
+
+        tokens.forEach { raw ->
+            val norm = CustomAssetRepository.normalizeAssetId(raw)
+            if (norm.isBlank() || !seenIds.add(norm)) return@forEach
+
+            // Priority 1: Explicit user custom PNG/SVG override takes top precedence
+            val reg = CustomAssetRepository.getRegisteredAsset(norm)
+            if (reg != null && !reg.isLearnedAsset) return@forEach
+
+            if (skipHandledBy3DEngine && Village3DEngine.handlesStageObjectId(norm)) return@forEach
+
+            // Priority 2: Imported 3D Village Pack asset
+            val packAsset = com.example.data.VillagePackRepository.getAsset(norm)
+            if (packAsset != null && !packAsset.slot.equals("hand", ignoreCase = true)) {
+                resolved.add(
+                    ResolvedBlueprintStageElement(
+                        id = norm,
+                        displayLabel = packAsset.name,
+                        slot = packAsset.slot.ifBlank { inferSmartSlotForId(norm) },
+                        scale = packAsset.scale.coerceIn(0.45f, 2.2f),
+                        blueprint = packAsset.blueprint,
+                        alpha = alpha
+                    )
+                )
+                return@forEach
+            }
+
+            // Priority 3: Built-in procedural drawer exists — skip AI blueprint unless none exists
+            val isBuiltInStage = StageStoryElement.entries.any { it.matches(norm) }
+            if (isBuiltInStage) return@forEach
+
+            // Priority 4: AI-built declarative VectorBlueprint cached in CustomAssetRepository
+            val aiBp = CustomAssetRepository.getCachedBlueprint(norm)
+            if (aiBp != null) {
+                resolved.add(
+                    ResolvedBlueprintStageElement(
+                        id = norm,
+                        displayLabel = reg?.displayName ?: norm.replace('_', ' '),
+                        slot = inferSmartSlotForId(norm),
+                        scale = 1.0f,
+                        blueprint = aiBp,
+                        alpha = alpha
+                    )
+                )
+            }
+        }
+        return resolved
+    }
+
+    /**
+     * Resolves user-uploaded PNG/SVG custom assets (or Director SVG bitmaps without a VectorBlueprint)
+     * referenced in `stage_objects` or `prop`.
      */
     fun resolveCustomStageElements(
         scene: ComedyScene,
@@ -167,9 +280,16 @@ object StoryPropEngine {
         tokens.forEach { raw ->
             val norm = CustomAssetRepository.normalizeAssetId(raw)
             if (norm.isBlank() || !seenIds.add(norm)) return@forEach
-            val isBuiltInStage = StageStoryElement.entries.any { it.matches(norm) }
-            if (isBuiltInStage) return@forEach
+
             val asset = byId[norm] ?: CustomAssetRepository.getRegisteredAsset(norm)
+            val isUserUpload = asset != null && !asset.isLearnedAsset
+            val packAsset = com.example.data.VillagePackRepository.getAsset(norm)
+            val isBuiltInStage = StageStoryElement.entries.any { it.matches(norm) }
+            val hasAiBlueprint = CustomAssetRepository.getCachedBlueprint(norm) != null
+
+            // User-uploaded custom PNGs override built-in/pack assets; otherwise yield to Village Pack / AI Blueprint / built-in drawers
+            if (!isUserUpload && (packAsset != null || isBuiltInStage || hasAiBlueprint)) return@forEach
+
             val bmp = asset?.let { CustomAssetRepository.getCachedBitmap(it.assetId) }
                 ?: UltraSmartDirector.resolveLearnedAssetBitmap(norm)
             if (bmp != null && !bmp.isRecycled) {
@@ -194,6 +314,51 @@ object StoryPropEngine {
         return resolved
     }
 
+    /**
+     * Collects any explicit `stage_objects` token that still wasn't covered by 3D/2.5D built-ins,
+     * Village Pack, AI Blueprints, or Custom PNG/SVG bitmaps so NO requested story prop is ever skipped.
+     */
+    fun resolveUnmatchedStageTokens(
+        scene: ComedyScene,
+        activeLine: DialogueLine?,
+        customAssets: List<CustomStageAsset>,
+        timeSec: Float
+    ): List<UnmatchedStageToken> {
+        val tokens = collectExplicitStageTokens(scene, activeLine)
+        if (tokens.isEmpty()) return emptyList()
+        val alpha = computeElementEnvelopeAlpha(scene, activeLine, timeSec)
+        if (alpha <= 0.02f) return emptyList()
+
+        val byId = customAssets.associateBy { CustomAssetRepository.normalizeAssetId(it.assetId) }
+        val unmatched = mutableListOf<UnmatchedStageToken>()
+        val seen = hashSetOf<String>()
+
+        tokens.forEach { raw ->
+            val norm = CustomAssetRepository.normalizeAssetId(raw)
+            if (norm.isBlank() || !seen.add(norm)) return@forEach
+            val isBuiltIn = StageStoryElement.entries.any { it.matches(norm) }
+            val inPack = com.example.data.VillagePackRepository.getAsset(norm) != null
+            val hasBp = CustomAssetRepository.getCachedBlueprint(norm) != null
+            val asset = byId[norm] ?: CustomAssetRepository.getRegisteredAsset(norm)
+            val hasBmp = (asset?.let { CustomAssetRepository.getCachedBitmap(it.assetId) }
+                ?: UltraSmartDirector.resolveLearnedAssetBitmap(norm))?.let { !it.isRecycled } == true
+            if (!isBuiltIn && !inPack && !hasBp && !hasBmp) {
+                val label = norm.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                unmatched.add(UnmatchedStageToken(id = norm, label = label, alpha = alpha))
+            }
+        }
+        return unmatched
+    }
+
+    private fun inferSmartSlotForId(id: String): String = when {
+        id.contains("banner") || id.contains("poster") || id.contains("board") -> "roof_banner"
+        id.contains("drone") || id.contains("bird") || id.contains("crow") || id.contains("petal") || id.contains("light") -> "sky_fx"
+        id.contains("chair") || id.contains("kursi") || id.contains("stool") -> "speaker_chair"
+        id.contains("desk") || id.contains("table") || id.contains("kiosk") || id.contains("biometric") -> "mid_desk"
+        id.contains("cow") || id.contains("dog") || id.contains("monkey") || id.contains("handpump") -> "far_left_ground"
+        else -> "far_right_ground"
+    }
+
     private fun computeElementEnvelopeAlpha(
         scene: ComedyScene,
         activeLine: DialogueLine?,
@@ -216,7 +381,9 @@ object StoryPropEngine {
     fun drawBackgroundStoryProps(
         canvas: Canvas,
         elements: List<Pair<StageStoryElement, Float>>,
-        timeSec: Float
+        timeSec: Float,
+        speakerXNorm: Float = 0.27f,
+        hasBiometricError: Boolean = false
     ) {
         elements.forEach { (element, alpha) ->
             when (element) {
@@ -245,8 +412,110 @@ object StoryPropEngine {
                 StageStoryElement.ATM_MACHINE -> drawAtmMachineUnit(canvas, alpha, timeSec)
                 StageStoryElement.DJ_LOUDSPEAKER -> drawDjLoudspeakerTower(canvas, alpha, timeSec)
                 StageStoryElement.JALEBI_STALL -> drawJalebiHalwaiStall(canvas, alpha, timeSec)
+                StageStoryElement.VIP_CHAIR -> drawVipChair(canvas, alpha, speakerXNorm)
+                StageStoryElement.BROKEN_CHAIR -> drawBrokenChair(canvas, alpha, timeSec, speakerXNorm)
+                StageStoryElement.OFFICE_DESK -> drawOfficeDesk(canvas, alpha)
+                StageStoryElement.BIOMETRIC_MACHINE -> drawBiometricMachine(canvas, alpha, timeSec, hasBiometricError)
+                StageStoryElement.TEA_KETTLE -> drawTeaKettle(canvas, alpha, timeSec)
+                StageStoryElement.SAMOSA_PLATE -> drawSamosaPlate(canvas, alpha)
                 else -> Unit
             }
+        }
+    }
+
+    /**
+     * Renders Village Pack 3D assets and AI-generated declarative `VectorBlueprint`s
+     * into zero-overlap smart stage slots with ground contact shadows.
+     */
+    fun drawBlueprintStageElements(
+        canvas: Canvas,
+        elements: List<ResolvedBlueprintStageElement>,
+        timeSec: Float,
+        speakerXNorm: Float = 0.27f
+    ) {
+        if (elements.isEmpty()) return
+        val slotCounters = HashMap<String, Int>()
+        elements.forEach { el ->
+            val slotIndex = slotCounters.getOrDefault(el.slot, 0)
+            slotCounters[el.slot] = slotIndex + 1
+
+            val baseSize = 240f * el.scale
+            val speakerOnLeft = speakerXNorm < 0.5f
+            val (cx, cy, isGround) = when (el.slot.lowercase()) {
+                "roof_banner" -> Triple(960f + (slotIndex - 0.5f) * 140f, 148f, false)
+                "sky_fx" -> Triple(
+                    960f + sin(timeSec * 0.9f + slotIndex * 1.4f) * 460f,
+                    195f + sin(timeSec * 2.6f + slotIndex) * 18f,
+                    false
+                )
+                "speaker_chair" -> Triple(
+                    (if (speakerOnLeft) 340f else 1580f) + slotIndex * 85f,
+                    795f,
+                    true
+                )
+                "mid_desk" -> Triple(960f + (slotIndex * 130f), 815f, true)
+                "far_left_ground" -> Triple(240f + slotIndex * 125f, 825f, true)
+                else -> Triple(1680f - slotIndex * 135f, 825f, true)
+            }
+
+            canvas.save()
+            if (isGround) {
+                fillPaint.color = Color.argb((el.alpha * 72f).toInt().coerceIn(0, 120), 0, 0, 0)
+                canvas.drawOval(
+                    RectF(cx - baseSize * 0.44f, cy + baseSize * 0.26f, cx + baseSize * 0.44f, cy + baseSize * 0.42f),
+                    fillPaint
+                )
+            }
+            val bounds = RectF(
+                cx - baseSize * 0.5f,
+                cy - baseSize * 0.5f,
+                cx + baseSize * 0.5f,
+                cy + baseSize * 0.5f
+            )
+            VectorBlueprintEngine.drawBlueprint(canvas, el.blueprint, bounds, el.alpha)
+            canvas.restore()
+        }
+    }
+
+    /**
+     * Universal 2.5D Wooden/Brass Pedestal + Story Prop Signboard fallback so ANY explicit
+     * `stage_objects` token never disappears silently.
+     */
+    fun drawUnmatchedStageTokens(
+        canvas: Canvas,
+        tokens: List<UnmatchedStageToken>,
+        timeSec: Float
+    ) {
+        tokens.forEachIndexed { idx, token ->
+            val a = (token.alpha * 255f).toInt().coerceIn(0, 255)
+            val cx = (1650f - idx * 180f).coerceIn(240f, 1720f)
+            val baseY = 885f
+            val bob = sin(timeSec * 2.2f + idx) * 3f
+
+            canvas.save()
+            fillPaint.color = Color.argb((a * 0.28f).toInt(), 0, 0, 0)
+            canvas.drawOval(RectF(cx - 86f, baseY - 12f, cx + 86f, baseY + 14f), fillPaint)
+
+            // 2.5D Wooden/Gold Exhibition Pedestal
+            fillPaint.color = Color.argb(a, 146, 84, 42)
+            canvas.drawRoundRect(RectF(cx - 64f, baseY - 104f, cx + 64f, baseY), 10f, 10f, fillPaint)
+            fillPaint.color = Color.argb(a, 245, 158, 11)
+            canvas.drawRoundRect(RectF(cx - 72f, baseY - 120f, cx + 72f, baseY - 96f), 8f, 8f, fillPaint)
+            strokePaint.color = Color.argb(a, 30, 27, 46)
+            strokePaint.strokeWidth = 3.5f
+            canvas.drawRoundRect(RectF(cx - 64f, baseY - 104f, cx + 64f, baseY), 10f, 10f, strokePaint)
+
+            // Floating Gold Signboard Pill with clean asset name
+            fillPaint.color = Color.argb(a, 254, 243, 199)
+            canvas.drawRoundRect(RectF(cx - 76f, baseY - 186f + bob, cx + 76f, baseY - 130f + bob), 14f, 14f, fillPaint)
+            strokePaint.color = Color.argb(a, 180, 83, 9)
+            strokePaint.strokeWidth = 3.5f
+            canvas.drawRoundRect(RectF(cx - 76f, baseY - 186f + bob, cx + 76f, baseY - 130f + bob), 14f, 14f, strokePaint)
+
+            labelPaint.color = Color.argb(a, 30, 27, 46)
+            labelPaint.textSize = 20f
+            canvas.drawText(token.label.take(14), cx, baseY - 151f + bob, labelPaint)
+            canvas.restore()
         }
     }
 
@@ -348,6 +617,42 @@ object StoryPropEngine {
      * Renders an optional rounded comic thought-bubble (`cutaway_bubble`) near the active speaker
      * for 3.0 seconds with smooth pop-in and fade-out.
      */
+    enum class CutawayPipMode {
+        CCTV_MONITOR,
+        SMARTPHONE_NOTICE,
+        STANDARD_PIP
+    }
+
+    fun resolvePipCardMode(cutaway: CutawayBubble?, cueText: String = ""): CutawayPipMode {
+        val hay = "${cutaway?.label.orEmpty()} ${cutaway?.icon.orEmpty()} ${cutaway?.assetId.orEmpty()} $cueText".lowercase()
+        val isCctv = hay.contains("cctv") ||
+            hay.contains("video") ||
+            hay.contains("lauki") ||
+            hay.contains("dance") ||
+            hay.contains("footage") ||
+            hay.contains("camera")
+        if (isCctv) return CutawayPipMode.CCTV_MONITOR
+
+        val isNoticePhone = hay.contains("jurmana") ||
+            hay.contains("wi-fi") ||
+            hay.contains("wifi") ||
+            hay.contains("password") ||
+            hay.contains("notice") ||
+            hay.contains("41 mobile") ||
+            hay.contains("mobile") ||
+            hay.contains("challan") ||
+            hay.contains("fine") ||
+            hay.contains("otp")
+        if (isNoticePhone) return CutawayPipMode.SMARTPHONE_NOTICE
+
+        return CutawayPipMode.STANDARD_PIP
+    }
+
+    /**
+     * Renders an animated Corner Picture-in-Picture (PiP) Cutaway Mini-Screen (`cutaway_bubble`)
+     * sliding smoothly into the top-right or top-left corner (never overlapping character faces)
+     * for 2.5 seconds with CCTV green scanline monitor or glowing smartphone/notice popup styling.
+     */
     fun drawCutawayThoughtBubble(
         canvas: Canvas,
         cutaway: CutawayBubble?,
@@ -355,37 +660,42 @@ object StoryPropEngine {
         lineStartSec: Float,
         lineEndSec: Float,
         timeSec: Float,
-        customAssets: List<CustomStageAsset>
+        customAssets: List<CustomStageAsset>,
+        stageWidth: Float = 1920f,
+        stageHeight: Float = 1080f,
+        cueText: String = ""
     ) {
         if (cutaway == null || cutaway.label.isBlank()) return
         val elapsed = timeSec - lineStartSec
         val lineDur = (lineEndSec - lineStartSec).coerceAtLeast(0.5f)
-        val displayDur = minOf(3.5f, lineDur)
+        val displayDur = minOf(2.5f, lineDur)
         if (elapsed < 0f || elapsed > displayDur) return
 
-        val fadeIn = (elapsed / 0.24f).coerceIn(0f, 1f)
-        val fadeOut = ((displayDur - elapsed) / 0.45f).coerceIn(0f, 1f)
-        val alphaFrac = minOf(fadeIn, fadeOut).coerceIn(0f, 1f)
-        if (alphaFrac <= 0.02f) return
+        // Smooth eased slide-in (0.28s) and slide-out (0.32s)
+        val inT = (elapsed / 0.28f).coerceIn(0f, 1f)
+        val outT = ((displayDur - elapsed) / 0.32f).coerceIn(0f, 1f)
+        val easeIn = 1f - (1f - inT) * (1f - inT) * (1f - inT)
+        val easeOut = outT * outT * (3f - 2f * outT)
+        val visFrac = minOf(easeIn, easeOut).coerceIn(0f, 1f)
+        if (visFrac <= 0.02f) return
 
-        val a = (alphaFrac * 255f).toInt().coerceIn(0, 255)
-        val popScale = 0.82f + 0.18f * fadeIn
+        val a = (visFrac * 255f).toInt().coerceIn(0, 255)
+        val isPortrait = stageHeight > stageWidth
+        val mode = resolvePipCardMode(cutaway, cueText)
 
-        // Anchor bubble cleanly above & slightly outward from active speaker
-        val isLeftSpeaker = speakerStageX < 960f
-        val bubbleCx = (if (isLeftSpeaker) speakerStageX + 180f else speakerStageX - 180f).coerceIn(260f, 1660f)
-        val bubbleCy = 248f + sin(timeSec * 2.8f) * 5f
+        val cardW = if (isPortrait) 410f else 448f
+        val cardH = if (isPortrait) 196f else 212f
+        val marginX = if (isPortrait) 34f else 44f
+        val marginY = if (isPortrait) 128f else 46f
 
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(a, 24, 24, 34)
-            textSize = 31f
-            isFakeBoldText = true
-            textAlign = Paint.Align.LEFT
-        }
-        val cleanLabel = cutaway.label.trim().take(28)
-        val labelWidth = textPaint.measureText(cleanLabel)
+        // Place in opposite top corner from active speaker so faces are NEVER obscured!
+        val placeOnRight = speakerStageX < (stageWidth * 0.52f)
+        val slideOffset = (1f - visFrac) * (cardW + 60f) * (if (placeOnRight) 1f else -1f)
+        val left = if (placeOnRight) (stageWidth - marginX - cardW + slideOffset) else (marginX + slideOffset)
+        val top = marginY + sin(timeSec * 2.4f) * 3.0f
+        val rect = RectF(left, top, left + cardW, top + cardH)
 
-        // Check if cutaway references a custom uploaded or Director-learned PNG/SVG asset
+        // Resolve optional custom bitmap asset
         val candidateAssetKey = cutaway.assetId?.takeIf { it.isNotBlank() } ?: cutaway.icon
         val candidateNorm = candidateAssetKey.takeIf { it.isNotBlank() }?.let { CustomAssetRepository.normalizeAssetId(it) }.orEmpty()
         val customAsset = candidateNorm.takeIf { it.isNotBlank() }?.let { norm ->
@@ -395,78 +705,297 @@ object StoryPropEngine {
         val customBitmap = customAsset?.let { CustomAssetRepository.getCachedBitmap(it.assetId) }
             ?: candidateNorm.takeIf { it.isNotBlank() }?.let { UltraSmartDirector.resolveLearnedAssetBitmap(it) }
 
-        val hasIconSlot = customBitmap != null || cutaway.icon.isNotBlank()
-        val iconSlotW = if (hasIconSlot) 64f else 0f
-        val bubbleW = (56f + iconSlotW + labelWidth + 32f).coerceIn(210f, 520f)
-        val bubbleH = 104f
+        val cleanLabel = cutaway.label.trim().take(34)
 
         canvas.save()
-        // Thought-bubble trailing circles pointing toward the speaker's head
-        val headX = speakerStageX.coerceIn(180f, 1740f)
-        val dot1X = bubbleCx + (headX - bubbleCx) * 0.34f
-        val dot1Y = bubbleCy + 78f
-        val dot2X = bubbleCx + (headX - bubbleCx) * 0.56f
-        val dot2Y = bubbleCy + 114f
 
-        fillPaint.color = Color.argb((a * 0.96f).toInt(), 255, 253, 246)
-        strokePaint.color = Color.argb(a, 30, 41, 59)
-        strokePaint.strokeWidth = 4f
-        canvas.drawCircle(dot1X, dot1Y, 15f * popScale, fillPaint)
-        canvas.drawCircle(dot1X, dot1Y, 15f * popScale, strokePaint)
-        canvas.drawCircle(dot2X, dot2Y, 9.5f * popScale, fillPaint)
-        canvas.drawCircle(dot2X, dot2Y, 9.5f * popScale, strokePaint)
-
-        // Scale main comic thought bubble gently around center
-        canvas.translate(bubbleCx, bubbleCy)
-        canvas.scale(popScale, popScale)
-
-        // Soft drop shadow
-        fillPaint.color = Color.argb((a * 0.22f).toInt(), 0, 0, 0)
+        // Outer soft drop shadow
+        fillPaint.shader = null
+        fillPaint.color = Color.argb((a * 0.34f).toInt(), 0, 0, 0)
         canvas.drawRoundRect(
-            RectF(-bubbleW * 0.5f + 4f, -bubbleH * 0.5f + 7f, bubbleW * 0.5f + 4f, bubbleH * 0.5f + 7f),
-            34f,
-            34f,
-            fillPaint
+            RectF(rect.left + 6f, rect.top + 10f, rect.right + 6f, rect.bottom + 10f),
+            22f, 22f, fillPaint
         )
 
-        // Cream comic bubble body + ink outline
-        val rect = RectF(-bubbleW * 0.5f, -bubbleH * 0.5f, bubbleW * 0.5f, bubbleH * 0.5f)
-        fillPaint.color = Color.argb((a * 0.98f).toInt(), 255, 253, 246)
-        canvas.drawRoundRect(rect, 34f, 34f, fillPaint)
-        strokePaint.color = Color.argb(a, 30, 41, 59)
-        strokePaint.strokeWidth = 4.5f
-        canvas.drawRoundRect(rect, 34f, 34f, strokePaint)
+        when (mode) {
+            CutawayPipMode.CCTV_MONITOR -> {
+                // Green-tinted REC ● CCTV Monitor frame with CRT scanlines & viewfinder brackets
+                fillPaint.color = Color.argb((a * 0.96f).toInt(), 7, 26, 18)
+                canvas.drawRoundRect(rect, 18f, 18f, fillPaint)
 
-        // Inner accent pill on left for icon / custom image
-        var textStartX = -bubbleW * 0.5f + 28f
-        if (hasIconSlot) {
-            val iconCx = -bubbleW * 0.5f + 50f
-            fillPaint.color = Color.argb((a * 0.95f).toInt(), 254, 243, 199)
-            canvas.drawCircle(iconCx, 0f, 31f, fillPaint)
-            strokePaint.color = Color.argb(a, 217, 119, 6)
-            strokePaint.strokeWidth = 2.5f
-            canvas.drawCircle(iconCx, 0f, 31f, strokePaint)
+                // Phosphor green inner glow gradient
+                fillPaint.shader = android.graphics.LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    Color.argb((a * 0.24f).toInt(), 34, 197, 94),
+                    Color.argb((a * 0.06f).toInt(), 16, 185, 129),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawRoundRect(rect, 18f, 18f, fillPaint)
+                fillPaint.shader = null
 
-            if (customBitmap != null && !customBitmap.isRecycled) {
-                bitmapPaint.alpha = a
-                val iconScale = minOf(48f / customBitmap.width.coerceAtLeast(1), 48f / customBitmap.height.coerceAtLeast(1))
-                val iw = customBitmap.width * iconScale * 0.5f
-                val ih = customBitmap.height * iconScale * 0.5f
-                canvas.drawBitmap(customBitmap, null, RectF(iconCx - iw, -ih, iconCx + iw, ih), bitmapPaint)
-                bitmapPaint.alpha = 255
-            } else {
-                val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(a, 24, 24, 34)
-                    textSize = 34f
-                    textAlign = Paint.Align.CENTER
+                // Animated CRT scanlines clipped inside card
+                canvas.save()
+                val clipPath = Path().apply { addRoundRect(rect, 18f, 18f, Path.Direction.CW) }
+                canvas.clipPath(clipPath)
+                strokePaint.color = Color.argb((a * 0.14f).toInt(), 134, 239, 172)
+                strokePaint.strokeWidth = 1.6f
+                val scanOffset = (timeSec * 28f) % 9f
+                var sy = rect.top + scanOffset
+                while (sy < rect.bottom) {
+                    canvas.drawLine(rect.left, sy, rect.right, sy, strokePaint)
+                    sy += 9f
                 }
-                canvas.drawText(cutaway.icon.trim().take(4), iconCx, 12f, emojiPaint)
+                // Sweeping bright CRT refresh bar
+                val sweepY = rect.top + ((timeSec * 85f) % cardH)
+                fillPaint.color = Color.argb((a * 0.14f).toInt(), 187, 247, 208)
+                canvas.drawRect(rect.left, sweepY, rect.right, sweepY + 14f, fillPaint)
+                canvas.restore()
+
+                // Crisp emerald monitor bezel
+                strokePaint.color = Color.argb(a, 34, 197, 94)
+                strokePaint.strokeWidth = 4f
+                canvas.drawRoundRect(rect, 18f, 18f, strokePaint)
+
+                // Viewfinder corner ticks
+                strokePaint.color = Color.argb((a * 0.72f).toInt(), 134, 239, 172)
+                strokePaint.strokeWidth = 2.5f
+                val tLen = 16f
+                canvas.drawLine(rect.left + 14f, rect.top + 48f, rect.left + 14f + tLen, rect.top + 48f, strokePaint)
+                canvas.drawLine(rect.left + 14f, rect.top + 48f, rect.left + 14f, rect.top + 48f + tLen, strokePaint)
+                canvas.drawLine(rect.right - 14f, rect.bottom - 14f, rect.right - 14f - tLen, rect.bottom - 14f, strokePaint)
+                canvas.drawLine(rect.right - 14f, rect.bottom - 14f, rect.right - 14f, rect.bottom - 14f - tLen, strokePaint)
+
+                // Top bar: Pulsing Red REC ● CCTV + deterministic live timestamp
+                val recBlink = ((timeSec * 3.0f).toInt() % 2) == 0
+                if (recBlink) {
+                    fillPaint.color = Color.argb(a, 239, 68, 68)
+                    canvas.drawCircle(rect.left + 30f, rect.top + 28f, 7.5f, fillPaint)
+                }
+                val recPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(a, 248, 113, 113)
+                    textSize = 22f
+                    isFakeBoldText = true
+                    typeface = android.graphics.Typeface.MONOSPACE
+                }
+                canvas.drawText("REC  CCTV CAM-01", rect.left + 46f, rect.top + 35f, recPaint)
+
+                val totalSec = timeSec.toInt().coerceAtLeast(0)
+                val ts = String.format(java.util.Locale.US, "00:%02d:%02d", (totalSec / 60) % 60, totalSec % 60)
+                val tsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb((a * 0.85f).toInt(), 134, 239, 172)
+                    textSize = 20f
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    textAlign = Paint.Align.RIGHT
+                }
+                canvas.drawText(ts, rect.right - 18f, rect.top + 35f, tsPaint)
+
+                // Animated icon / custom visual preview slot
+                val iconCx = rect.left + 68f
+                val iconCy = rect.top + cardH * 0.60f
+                val iconPulse = 1f + sin(timeSec * 6.5f) * 0.08f
+                canvas.save()
+                canvas.translate(iconCx, iconCy)
+                canvas.scale(iconPulse, iconPulse)
+                fillPaint.color = Color.argb((a * 0.25f).toInt(), 34, 197, 94)
+                canvas.drawCircle(0f, 0f, 38f, fillPaint)
+                strokePaint.color = Color.argb(a, 74, 222, 128)
+                strokePaint.strokeWidth = 2.5f
+                canvas.drawCircle(0f, 0f, 38f, strokePaint)
+                if (customBitmap != null && !customBitmap.isRecycled) {
+                    bitmapPaint.alpha = a
+                    val sc = minOf(58f / customBitmap.width.coerceAtLeast(1), 58f / customBitmap.height.coerceAtLeast(1))
+                    val iw = customBitmap.width * sc * 0.5f
+                    val ih = customBitmap.height * sc * 0.5f
+                    canvas.drawBitmap(customBitmap, null, RectF(-iw, -ih, iw, ih), bitmapPaint)
+                    bitmapPaint.alpha = 255
+                } else {
+                    val em = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(a, 187, 247, 208)
+                        textSize = 36f
+                        textAlign = Paint.Align.CENTER
+                    }
+                    val sym = cutaway.icon.trim().take(4).ifBlank { "📹" }
+                    canvas.drawText(sym, 0f, 13f, em)
+                }
+                canvas.restore()
+
+                // Crisp phosphor green label wrapped cleanly inside the right area
+                drawPipWrappedText(
+                    canvas = canvas,
+                    text = cleanLabel,
+                    x = rect.left + 124f,
+                    y = rect.top + cardH * 0.54f,
+                    maxW = cardW - 144f,
+                    color = Color.argb(a, 220, 252, 231),
+                    textSize = 26f,
+                    monospace = true
+                )
             }
-            textStartX = -bubbleW * 0.5f + 94f
+
+            CutawayPipMode.SMARTPHONE_NOTICE -> {
+                // Crisp glowing Smartphone / Official Notice Popup Card
+                val glowPulse = (0.72f + 0.28f * sin(timeSec * 5.2f))
+                strokePaint.color = Color.argb((a * 0.42f * glowPulse).toInt(), 250, 204, 21)
+                strokePaint.strokeWidth = 10f
+                canvas.drawRoundRect(rect, 24f, 24f, strokePaint)
+
+                fillPaint.shader = android.graphics.LinearGradient(
+                    rect.left, rect.top, rect.left, rect.bottom,
+                    Color.argb((a * 0.97f).toInt(), 20, 27, 45),
+                    Color.argb((a * 0.97f).toInt(), 11, 15, 28),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawRoundRect(rect, 22f, 22f, fillPaint)
+                fillPaint.shader = null
+
+                strokePaint.color = Color.argb(a, 251, 191, 36)
+                strokePaint.strokeWidth = 3.5f
+                canvas.drawRoundRect(rect, 22f, 22f, strokePaint)
+
+                // Top glowing pill header bar
+                val pillRect = RectF(rect.left + 16f, rect.top + 14f, rect.right - 16f, rect.top + 52f)
+                fillPaint.color = Color.argb((a * 0.22f).toInt(), 251, 191, 36)
+                canvas.drawRoundRect(pillRect, 12f, 12f, fillPaint)
+                val hayLow = "${cutaway.label} $cueText".lowercase()
+                val headerLabel = when {
+                    hayLow.contains("wi-fi") || hayLow.contains("wifi") || hayLow.contains("password") || hayLow.contains("mobile") -> "MOBILE ALERT"
+                    else -> "OFFICIAL NOTICE"
+                }
+                val hdrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(a, 253, 224, 71)
+                    textSize = 20f
+                    isFakeBoldText = true
+                }
+                canvas.drawText(headerLabel, pillRect.left + 14f, pillRect.top + 26f, hdrPaint)
+
+                // Battery/signal indicator dots on right of phone header
+                fillPaint.color = Color.argb(a, 56, 189, 248)
+                canvas.drawCircle(pillRect.right - 18f, pillRect.centerY(), 5f, fillPaint)
+                fillPaint.color = Color.argb(a, 74, 222, 128)
+                canvas.drawCircle(pillRect.right - 34f, pillRect.centerY(), 5f, fillPaint)
+
+                // Icon / Custom Asset Badge
+                val iconCx = rect.left + 64f
+                val iconCy = rect.top + cardH * 0.65f
+                fillPaint.color = Color.argb((a * 0.92f).toInt(), 254, 243, 199)
+                canvas.drawRoundRect(RectF(iconCx - 34f, iconCy - 34f, iconCx + 34f, iconCy + 34f), 16f, 16f, fillPaint)
+                if (customBitmap != null && !customBitmap.isRecycled) {
+                    bitmapPaint.alpha = a
+                    val sc = minOf(52f / customBitmap.width.coerceAtLeast(1), 52f / customBitmap.height.coerceAtLeast(1))
+                    val iw = customBitmap.width * sc * 0.5f
+                    val ih = customBitmap.height * sc * 0.5f
+                    canvas.drawBitmap(customBitmap, null, RectF(iconCx - iw, iconCy - ih, iconCx + iw, iconCy + ih), bitmapPaint)
+                    bitmapPaint.alpha = 255
+                } else {
+                    val em = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(a, 24, 24, 34)
+                        textSize = 34f
+                        textAlign = Paint.Align.CENTER
+                    }
+                    val sym = cutaway.icon.trim().take(4).ifBlank { "📱" }
+                    canvas.drawText(sym, iconCx, iconCy + 12f, em)
+                }
+
+                // Bold crisp white headline
+                drawPipWrappedText(
+                    canvas = canvas,
+                    text = cleanLabel,
+                    x = rect.left + 114f,
+                    y = rect.top + cardH * 0.59f,
+                    maxW = cardW - 134f,
+                    color = Color.argb(a, 255, 255, 255),
+                    textSize = 28f,
+                    monospace = false
+                )
+            }
+
+            CutawayPipMode.STANDARD_PIP -> {
+                // Sleek broadcast corner PiP card
+                fillPaint.color = Color.argb((a * 0.96f).toInt(), 255, 252, 244)
+                canvas.drawRoundRect(rect, 22f, 22f, fillPaint)
+                strokePaint.color = Color.argb(a, 30, 41, 59)
+                strokePaint.strokeWidth = 4.2f
+                canvas.drawRoundRect(rect, 22f, 22f, strokePaint)
+
+                // Top warm marigold accent bar
+                fillPaint.color = Color.argb(a, 245, 158, 11)
+                canvas.drawRoundRect(RectF(rect.left + 16f, rect.top + 14f, rect.left + 118f, rect.top + 24f), 5f, 5f, fillPaint)
+
+                val iconCx = rect.left + 68f
+                val iconCy = rect.top + cardH * 0.56f
+                fillPaint.color = Color.argb((a * 0.95f).toInt(), 254, 243, 199)
+                canvas.drawCircle(iconCx, iconCy, 36f, fillPaint)
+                strokePaint.color = Color.argb(a, 217, 119, 6)
+                strokePaint.strokeWidth = 2.8f
+                canvas.drawCircle(iconCx, iconCy, 36f, strokePaint)
+
+                if (customBitmap != null && !customBitmap.isRecycled) {
+                    bitmapPaint.alpha = a
+                    val sc = minOf(54f / customBitmap.width.coerceAtLeast(1), 54f / customBitmap.height.coerceAtLeast(1))
+                    val iw = customBitmap.width * sc * 0.5f
+                    val ih = customBitmap.height * sc * 0.5f
+                    canvas.drawBitmap(customBitmap, null, RectF(iconCx - iw, iconCy - ih, iconCx + iw, iconCy + ih), bitmapPaint)
+                    bitmapPaint.alpha = 255
+                } else {
+                    val em = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(a, 24, 24, 34)
+                        textSize = 36f
+                        textAlign = Paint.Align.CENTER
+                    }
+                    canvas.drawText(cutaway.icon.trim().take(4).ifBlank { "💡" }, iconCx, iconCy + 13f, em)
+                }
+
+                drawPipWrappedText(
+                    canvas = canvas,
+                    text = cleanLabel,
+                    x = rect.left + 120f,
+                    y = rect.top + cardH * 0.51f,
+                    maxW = cardW - 140f,
+                    color = Color.argb(a, 15, 23, 42),
+                    textSize = 28f,
+                    monospace = false
+                )
+            }
         }
 
-        canvas.drawText(cleanLabel, textStartX, 10f, textPaint)
         canvas.restore()
+    }
+
+    private fun drawPipWrappedText(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        y: Float,
+        maxW: Float,
+        color: Int,
+        textSize: Float,
+        monospace: Boolean
+    ) {
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            this.textSize = textSize
+            isFakeBoldText = true
+            if (monospace) typeface = android.graphics.Typeface.MONOSPACE
+        }
+        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val lines = mutableListOf<String>()
+        var current = ""
+        for (word in words) {
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (tp.measureText(candidate) <= maxW || current.isEmpty()) {
+                current = candidate
+            } else {
+                lines.add(current)
+                current = word
+                if (lines.size >= 2) break
+            }
+        }
+        if (current.isNotEmpty() && lines.size < 3) lines.add(current)
+        val lineH = textSize * 1.24f
+        val startY = y - ((lines.size - 1) * lineH * 0.35f)
+        lines.forEachIndexed { idx, line ->
+            canvas.drawText(line, x, startY + idx * lineH, tp)
+        }
     }
 
     // ============================================================================================
@@ -771,15 +1300,23 @@ object StoryPropEngine {
             canvas.drawCircle(jx, jy, 5f, strokePaint)
         }
 
-        // Animated Rising Hot Steam Wisps
-        for (w in 0..2) {
-            val phase = (timeSec * 0.9f + w * 0.33f) % 1f
-            val wx = sx - 64f + w * 24f + sin(timeSec * 3f + w) * 8f
-            val wy = baseY - 205f - phase * 62f
-            val wa = ((1f - phase) * a * 0.55f).toInt().coerceIn(0, 255)
-            strokePaint.color = Color.argb(wa, 255, 255, 255)
-            strokePaint.strokeWidth = 3.5f
-            canvas.drawArc(RectF(wx - 8f, wy - 14f, wx + 8f, wy + 14f), 90f, 180f, false, strokePaint)
+        // Soft Rising Translucent Kadhai Steam Puffs
+        for (p in 0..4) {
+            val cycle = ((timeSec * 0.62f + p * 0.20f) % 1f + 1f) % 1f
+            val px = sx - 42f + sin(timeSec * 2.1f + p * 1.45f) * (10f + cycle * 24f)
+            val py = (baseY - 196f) - cycle * 108f
+            val rad = 13f + cycle * 24f
+            val pa = (sin(cycle * kotlin.math.PI).toFloat() * a * 0.58f).toInt().coerceIn(0, 155)
+            if (pa > 8) {
+                fillPaint.shader = android.graphics.RadialGradient(
+                    px, py, rad,
+                    intArrayOf(Color.argb(pa, 255, 252, 245), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(px, py, rad, fillPaint)
+                fillPaint.shader = null
+            }
         }
         canvas.restore()
     }
@@ -1597,6 +2134,288 @@ object StoryPropEngine {
         strokePaint.strokeWidth = 5f
         val r = 24f + pulse * 55f
         canvas.drawArc(RectF(px - 85f - r, 257f - r, px - 85f + r, 257f + r), 125f, 110f, false, strokePaint)
+        canvas.restore()
+    }
+
+    // --- 27. VIP Revolving / Red-Cushioned Panchayat Chair ---
+    private fun drawVipChair(canvas: Canvas, alpha: Float, speakerXNorm: Float) {
+        val a = (alpha * 255f).toInt().coerceIn(0, 255)
+        val cx = if (speakerXNorm < 0.5f) 340f else 1580f
+        val baseY = 890f
+
+        canvas.save()
+        fillPaint.color = Color.argb((a * 0.28f).toInt(), 0, 0, 0)
+        canvas.drawOval(RectF(cx - 88f, baseY - 12f, cx + 88f, baseY + 14f), fillPaint)
+
+        // Chrome base & legs
+        fillPaint.color = Color.argb(a, 71, 85, 105)
+        canvas.drawRoundRect(RectF(cx - 12f, baseY - 115f, cx + 12f, baseY - 22f), 4f, 4f, fillPaint)
+        strokePaint.color = Color.argb(a, 51, 65, 85)
+        strokePaint.strokeWidth = 9f
+        canvas.drawLine(cx - 64f, baseY, cx, baseY - 26f, strokePaint)
+        canvas.drawLine(cx + 64f, baseY, cx, baseY - 26f, strokePaint)
+
+        // Plush Crimson Velvet Seat & High Backrest + Gold Trim
+        fillPaint.color = Color.argb(a, 153, 27, 27)
+        canvas.drawRoundRect(RectF(cx - 66f, baseY - 275f, cx + 66f, baseY - 122f), 22f, 22f, fillPaint)
+        fillPaint.color = Color.argb(a, 220, 38, 38)
+        canvas.drawRoundRect(RectF(cx - 54f, baseY - 263f, cx + 54f, baseY - 136f), 16f, 16f, fillPaint)
+        strokePaint.color = Color.argb(a, 245, 158, 11)
+        strokePaint.strokeWidth = 4f
+        canvas.drawRoundRect(RectF(cx - 66f, baseY - 275f, cx + 66f, baseY - 122f), 22f, 22f, strokePaint)
+
+        // Seat Cushion + Armrests
+        fillPaint.color = Color.argb(a, 185, 28, 28)
+        canvas.drawRoundRect(RectF(cx - 78f, baseY - 134f, cx + 78f, baseY - 96f), 14f, 14f, fillPaint)
+        fillPaint.color = Color.argb(a, 120, 53, 15)
+        canvas.drawRoundRect(RectF(cx - 84f, baseY - 178f, cx - 60f, baseY - 122f), 8f, 8f, fillPaint)
+        canvas.drawRoundRect(RectF(cx + 60f, baseY - 178f, cx + 84f, baseY - 122f), 8f, 8f, fillPaint)
+        canvas.restore()
+    }
+
+    // --- 28. Broken Snapped VIP Chair with Splinters & Comic Impact Lines ---
+    private fun drawBrokenChair(canvas: Canvas, alpha: Float, timeSec: Float, speakerXNorm: Float) {
+        val a = (alpha * 255f).toInt().coerceIn(0, 255)
+        val cx = if (speakerXNorm < 0.5f) 340f else 1580f
+        val baseY = 890f
+        val wobble = sin(timeSec * 3.8f) * 2.5f
+
+        canvas.save()
+        fillPaint.color = Color.argb((a * 0.30f).toInt(), 0, 0, 0)
+        canvas.drawOval(RectF(cx - 110f, baseY - 14f, cx + 110f, baseY + 14f), fillPaint)
+
+        canvas.save()
+        canvas.translate(cx, baseY - 60f)
+        canvas.rotate(24f + wobble)
+        // Tilted broken wooden/plastic chair back & seat
+        fillPaint.color = Color.argb(a, 185, 28, 28)
+        canvas.drawRoundRect(RectF(-56f, -155f, 56f, -20f), 14f, 14f, fillPaint)
+        canvas.drawRoundRect(RectF(-66f, -28f, 66f, 6f), 10f, 10f, fillPaint)
+        // Intact rear leg & snapped front leg
+        fillPaint.color = Color.argb(a, 120, 53, 15)
+        canvas.drawRect(-52f, 4f, -36f, 68f, fillPaint)
+        canvas.drawRect(34f, 4f, 50f, 34f, fillPaint)
+        canvas.restore()
+
+        // Snapped detached leg & wood splinters on ground
+        fillPaint.color = Color.argb(a, 146, 64, 14)
+        canvas.save()
+        canvas.translate(cx + 68f, baseY - 10f)
+        canvas.rotate(-52f)
+        canvas.drawRoundRect(RectF(-28f, -7f, 28f, 7f), 3f, 3f, fillPaint)
+        canvas.restore()
+
+        // Comic shock burst lines
+        strokePaint.color = Color.argb(a, 245, 158, 11)
+        strokePaint.strokeWidth = 4.5f
+        canvas.drawLine(cx - 96f, baseY - 115f, cx - 122f, baseY - 135f, strokePaint)
+        canvas.drawLine(cx + 92f, baseY - 95f, cx + 124f, baseY - 112f, strokePaint)
+        canvas.drawLine(cx + 76f, baseY - 145f, cx + 102f, baseY - 170f, strokePaint)
+        canvas.restore()
+    }
+
+    // --- 29. Wooden Panchayat Office Desk (with Green Cloth, Inkpot & Nameplate) ---
+    private fun drawOfficeDesk(canvas: Canvas, alpha: Float) {
+        val a = (alpha * 255f).toInt().coerceIn(0, 255)
+        val cx = 960f
+        val baseY = 890f
+
+        canvas.save()
+        fillPaint.color = Color.argb((a * 0.28f).toInt(), 0, 0, 0)
+        canvas.drawOval(RectF(cx - 210f, baseY - 12f, cx + 210f, baseY + 14f), fillPaint)
+
+        // Solid Rosewood Desk Pedestals & Modesty Panel
+        fillPaint.color = Color.argb(a, 120, 62, 26)
+        canvas.drawRoundRect(RectF(cx - 185f, baseY - 148f, cx + 185f, baseY), 10f, 10f, fillPaint)
+        fillPaint.color = Color.argb(a, 92, 46, 18)
+        canvas.drawRect(cx - 88f, baseY - 125f, cx + 88f, baseY - 12f, fillPaint)
+
+        // Drawer handles
+        fillPaint.color = Color.argb(a, 245, 158, 11)
+        canvas.drawRoundRect(RectF(cx - 152f, baseY - 112f, cx - 122f, baseY - 102f), 4f, 4f, fillPaint)
+        canvas.drawRoundRect(RectF(cx + 122f, baseY - 112f, cx + 152f, baseY - 102f), 4f, 4f, fillPaint)
+
+        // Beveled Desktop Slab + Iconic Sarkari Green Baize Cloth
+        fillPaint.color = Color.argb(a, 168, 98, 46)
+        canvas.drawRoundRect(RectF(cx - 205f, baseY - 168f, cx + 205f, baseY - 144f), 8f, 8f, fillPaint)
+        fillPaint.color = Color.argb(a, 22, 163, 74)
+        canvas.drawRoundRect(RectF(cx - 125f, baseY - 166f, cx + 125f, baseY - 118f), 8f, 8f, fillPaint)
+
+        // Brass Nameplate + Inkpot & Pen Stand
+        fillPaint.color = Color.argb(a, 30, 41, 59)
+        canvas.drawRoundRect(RectF(cx - 64f, baseY - 142f, cx + 64f, baseY - 110f), 6f, 6f, fillPaint)
+        strokePaint.color = Color.argb(a, 250, 204, 21)
+        strokePaint.strokeWidth = 2.5f
+        canvas.drawRoundRect(RectF(cx - 64f, baseY - 142f, cx + 64f, baseY - 110f), 6f, 6f, strokePaint)
+        labelPaint.color = Color.argb(a, 250, 204, 21)
+        labelPaint.textSize = 18f
+        canvas.drawText("PANCHAYAT", cx, baseY - 120f, labelPaint)
+
+        fillPaint.color = Color.argb(a, 30, 58, 138)
+        canvas.drawRoundRect(RectF(cx + 132f, baseY - 190f, cx + 158f, baseY - 166f), 5f, 5f, fillPaint)
+        strokePaint.color = Color.argb(a, 250, 204, 21)
+        strokePaint.strokeWidth = 4f
+        canvas.drawLine(cx + 145f, baseY - 188f, cx + 162f, baseY - 218f, strokePaint)
+        canvas.restore()
+    }
+
+    // --- 30. Digital Biometric Thumb-Scanner Machine (Green/Flashing Red Error LED) ---
+    private fun drawBiometricMachine(
+        canvas: Canvas,
+        alpha: Float,
+        timeSec: Float,
+        hasBiometricError: Boolean
+    ) {
+        val a = (alpha * 255f).toInt().coerceIn(0, 255)
+        val bx = 690f
+        val baseY = 890f
+
+        canvas.save()
+        fillPaint.color = Color.argb((a * 0.28f).toInt(), 0, 0, 0)
+        canvas.drawOval(RectF(bx - 56f, baseY - 10f, bx + 56f, baseY + 12f), fillPaint)
+
+        // Metal stand pole & base
+        fillPaint.color = Color.argb(a, 51, 65, 85)
+        canvas.drawRoundRect(RectF(bx - 42f, baseY - 18f, bx + 42f, baseY), 6f, 6f, fillPaint)
+        fillPaint.color = Color.argb(a, 100, 116, 139)
+        canvas.drawRect(bx - 10f, baseY - 155f, bx + 10f, baseY - 16f, fillPaint)
+
+        // Compact Biometric Terminal Housing
+        fillPaint.color = Color.argb(a, 30, 41, 59)
+        canvas.drawRoundRect(RectF(bx - 52f, baseY - 252f, bx + 52f, baseY - 148f), 12f, 12f, fillPaint)
+        strokePaint.color = Color.argb(a, 148, 163, 184)
+        strokePaint.strokeWidth = 3f
+        canvas.drawRoundRect(RectF(bx - 52f, baseY - 252f, bx + 52f, baseY - 148f), 12f, 12f, strokePaint)
+
+        // Glowing LCD Display + Optical Thumb Pad
+        val errBlink = sin(timeSec * 12f) > 0f
+        fillPaint.color = if (hasBiometricError) {
+            Color.argb(a, if (errBlink) 220 else 127, 29, 29)
+        } else {
+            Color.argb(a, 14, 165, 233)
+        }
+        canvas.drawRoundRect(RectF(bx - 40f, baseY - 240f, bx + 40f, baseY - 196f), 6f, 6f, fillPaint)
+        labelPaint.color = Color.argb(a, 255, 255, 255)
+        labelPaint.textSize = 15f
+        canvas.drawText(if (hasBiometricError) "ERR!" else "SCAN", bx, baseY - 213f, labelPaint)
+
+        // Thumb scanner optical glass
+        fillPaint.color = if (hasBiometricError) Color.argb(a, 248, 113, 113) else Color.argb(a, 56, 189, 248)
+        canvas.drawOval(RectF(bx - 22f, baseY - 188f, bx + 22f, baseY - 158f), fillPaint)
+
+        // Bright Status LED (Green = granted, Flashing Red = biometric_error)
+        if (hasBiometricError) {
+            if (errBlink) {
+                fillPaint.color = Color.argb((a * 0.42f).toInt(), 239, 68, 68)
+                canvas.drawCircle(bx + 34f, baseY - 166f, 13f, fillPaint)
+                fillPaint.color = Color.argb(a, 239, 68, 68)
+                canvas.drawCircle(bx + 34f, baseY - 166f, 6f, fillPaint)
+            }
+        } else {
+            fillPaint.color = Color.argb((a * 0.35f).toInt(), 34, 197, 94)
+            canvas.drawCircle(bx + 34f, baseY - 166f, 12f, fillPaint)
+            fillPaint.color = Color.argb(a, 34, 197, 94)
+            canvas.drawCircle(bx + 34f, baseY - 166f, 5.5f, fillPaint)
+        }
+        canvas.restore()
+    }
+
+    // --- 31. Steaming Aluminum Village Tea Kettle & Glass Cups on Tray ---
+    private fun drawTeaKettle(canvas: Canvas, alpha: Float, timeSec: Float) {
+        val a = (alpha * 255f).toInt().coerceIn(0, 255)
+        val kx = 1320f
+        val baseY = 890f
+
+        canvas.save()
+        fillPaint.color = Color.argb((a * 0.25f).toInt(), 0, 0, 0)
+        canvas.drawOval(RectF(kx - 82f, baseY - 10f, kx + 82f, baseY + 12f), fillPaint)
+
+        // Small wooden stool / tray stand
+        fillPaint.color = Color.argb(a, 146, 84, 42)
+        canvas.drawRoundRect(RectF(kx - 74f, baseY - 76f, kx + 74f, baseY - 62f), 6f, 6f, fillPaint)
+        canvas.drawRect(kx - 58f, baseY - 62f, kx - 46f, baseY, fillPaint)
+        canvas.drawRect(kx + 46f, baseY - 62f, kx + 58f, baseY, fillPaint)
+
+        // Spout & Handle
+        strokePaint.color = Color.argb(a, 71, 85, 105)
+        strokePaint.strokeWidth = 7f
+        canvas.drawArc(RectF(kx - 46f, baseY - 156f, kx + 46f, baseY - 88f), 190f, 160f, false, strokePaint)
+        val spout = Path().apply {
+            moveTo(kx - 36f, baseY - 102f)
+            lineTo(kx - 68f, baseY - 134f)
+            lineTo(kx - 58f, baseY - 142f)
+            lineTo(kx - 30f, baseY - 116f)
+            close()
+        }
+        fillPaint.color = Color.argb(a, 203, 213, 225)
+        canvas.drawPath(spout, fillPaint)
+
+        // Brushed Aluminum Kettle Body + Brass Lid
+        fillPaint.color = Color.argb(a, 226, 232, 240)
+        canvas.drawOval(RectF(kx - 44f, baseY - 138f, kx + 34f, baseY - 74f), fillPaint)
+        strokePaint.color = Color.argb(a, 51, 65, 85)
+        strokePaint.strokeWidth = 3f
+        canvas.drawOval(RectF(kx - 44f, baseY - 138f, kx + 34f, baseY - 74f), strokePaint)
+        fillPaint.color = Color.argb(a, 245, 158, 11)
+        canvas.drawOval(RectF(kx - 28f, baseY - 144f, kx + 18f, baseY - 130f), fillPaint)
+
+        // Two Cutting Chai Glasses beside kettle
+        for (gx in listOf(kx + 44f, kx + 66f)) {
+            fillPaint.color = Color.argb(a, 180, 106, 48)
+            canvas.drawRoundRect(RectF(gx - 8f, baseY - 102f, gx + 8f, baseY - 76f), 3f, 3f, fillPaint)
+            fillPaint.color = Color.argb((a * 0.45f).toInt(), 255, 255, 255)
+            canvas.drawRect(gx - 8f, baseY - 108f, gx + 8f, baseY - 100f, fillPaint)
+        }
+
+        // Animated Steam Wisps
+        for (i in 0..2) {
+            val phase = (timeSec * 0.9f + i * 0.33f) % 1f
+            val sx = kx - 60f + i * 16f + sin(timeSec * 3.2f + i) * 6f
+            val sy = baseY - 148f - phase * 48f
+            val sa = ((1f - phase) * a * 0.55f).toInt().coerceIn(0, 255)
+            strokePaint.color = Color.argb(sa, 255, 255, 255)
+            strokePaint.strokeWidth = 3f
+            canvas.drawArc(RectF(sx - 6f, sy - 10f, sx + 6f, sy + 10f), 90f, 180f, false, strokePaint)
+        }
+        canvas.restore()
+    }
+
+    // --- 32. Crispy Golden Samosa Plate with Green Mint Chutney ---
+    private fun drawSamosaPlate(canvas: Canvas, alpha: Float) {
+        val a = (alpha * 255f).toInt().coerceIn(0, 255)
+        val px = 1210f
+        val baseY = 890f
+
+        canvas.save()
+        fillPaint.color = Color.argb((a * 0.25f).toInt(), 0, 0, 0)
+        canvas.drawOval(RectF(px - 68f, baseY - 10f, px + 68f, baseY + 10f), fillPaint)
+
+        // Low plate stand + steel plate
+        fillPaint.color = Color.argb(a, 148, 163, 184)
+        canvas.drawOval(RectF(px - 64f, baseY - 36f, px + 64f, baseY - 10f), fillPaint)
+        strokePaint.color = Color.argb(a, 51, 65, 85)
+        strokePaint.strokeWidth = 3f
+        canvas.drawOval(RectF(px - 64f, baseY - 36f, px + 64f, baseY - 10f), strokePaint)
+
+        // Three crispy golden-brown triangle samosas
+        val samosas = listOf(px - 28f to baseY - 24f, px + 14f to baseY - 22f, px - 6f to baseY - 32f)
+        samosas.forEach { (sx, sy) ->
+            val tri = Path().apply {
+                moveTo(sx - 22f, sy)
+                lineTo(sx, sy - 34f)
+                lineTo(sx + 22f, sy)
+                close()
+            }
+            fillPaint.color = Color.argb(a, 217, 119, 6)
+            canvas.drawPath(tri, fillPaint)
+            strokePaint.color = Color.argb(a, 120, 53, 15)
+            strokePaint.strokeWidth = 2.5f
+            canvas.drawPath(tri, strokePaint)
+        }
+
+        // Bright green pudina chutney bowl
+        fillPaint.color = Color.argb(a, 34, 197, 94)
+        canvas.drawOval(RectF(px + 20f, baseY - 30f, px + 48f, baseY - 16f), fillPaint)
         canvas.restore()
     }
 }

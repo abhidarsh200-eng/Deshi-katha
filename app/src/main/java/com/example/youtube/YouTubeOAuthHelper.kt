@@ -47,14 +47,28 @@ class YouTubeOAuthHelper(context: Context) {
         prefs.edit().remove(KEY_ACCESS_TOKEN).apply()
     }
 
+    fun loadDriveAccessToken(): String = prefs.getString(KEY_DRIVE_ACCESS_TOKEN, "").orEmpty()
+
+    fun saveDriveAccessToken(token: String): String {
+        val cleaned = token.trim().removePrefix("Bearer ").trim()
+        prefs.edit().putString(KEY_DRIVE_ACCESS_TOKEN, cleaned).apply()
+        return cleaned
+    }
+
+    fun clearDriveAccessToken() {
+        prefs.edit().remove(KEY_DRIVE_ACCESS_TOKEN).apply()
+    }
+
     /**
-     * Native Android Loopback OAuth 2.0 PKCE Sign-In for `https://www.googleapis.com/auth/youtube.upload`.
-     * Starts an ephemeral `127.0.0.1` callback listener, launches Google Consent in browser,
-     * receives the authorization code, and exchanges it at `https://oauth2.googleapis.com/token`.
+     * Native Android Loopback OAuth 2.0 PKCE Sign-In.
+     * Defaults to `https://www.googleapis.com/auth/youtube.upload` for YouTube OAuth,
+     * and also supports `https://www.googleapis.com/auth/drive.readonly` for Google Drive 1-tap sync.
      */
     suspend fun signInWithGoogleLoopbackPkce(
         context: Context,
         clientId: String,
+        scope: String = YOUTUBE_UPLOAD_SCOPE,
+        saveToDriveTokenStore: Boolean = false,
         onStatus: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         val cleanClientId = clientId.trim()
@@ -71,13 +85,14 @@ class YouTubeOAuthHelper(context: Context) {
         }
         val port = serverSocket.localPort
         val redirectUri = "http://127.0.0.1:$port"
+        val isDriveFlow = scope.contains(DRIVE_READONLY_SCOPE)
 
         try {
             val authUrl = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth").buildUpon()
                 .appendQueryParameter("client_id", cleanClientId)
                 .appendQueryParameter("redirect_uri", redirectUri)
                 .appendQueryParameter("response_type", "code")
-                .appendQueryParameter("scope", YOUTUBE_UPLOAD_SCOPE)
+                .appendQueryParameter("scope", scope)
                 .appendQueryParameter("code_challenge", codeChallenge)
                 .appendQueryParameter("code_challenge_method", "S256")
                 .appendQueryParameter("access_type", "offline")
@@ -106,10 +121,15 @@ class YouTubeOAuthHelper(context: Context) {
                 authCode = params["code"]
                 authError = params["error"]
 
+                val permissionDesc = if (isDriveFlow) {
+                    "Google Drive read-only access granted. Return to Deshi Katha Studio to sync today's episode."
+                } else {
+                    "YouTube Upload permission granted. Return to Deshi Katha Studio to upload."
+                }
                 val htmlBody = if (!authCode.isNullOrBlank()) {
                     "<html><body style='font-family:sans-serif;text-align:center;padding:40px;background:#0F0E17;color:#FFFDF8;'>" +
-                        "<h2 style='color:#F59E0B;'>GramToon Studio Connected!</h2>" +
-                        "<p>YouTube Upload permission granted. Return to GramToon Studio to upload.</p></body></html>"
+                        "<h2 style='color:#F59E0B;'>Deshi Katha Studio Connected!</h2>" +
+                        "<p>$permissionDesc</p></body></html>"
                 } else {
                     "<html><body style='font-family:sans-serif;text-align:center;padding:40px;background:#0F0E17;color:#FFFDF8;'>" +
                         "<h2 style='color:#EF4444;'>Sign-In Cancelled</h2>" +
@@ -126,7 +146,7 @@ class YouTubeOAuthHelper(context: Context) {
                 )
             }
 
-            onStatus("Exchanging OAuth code for YouTube access token...")
+            onStatus("Exchanging OAuth code for Google access token...")
             val formBody = FormBody.Builder()
                 .add("code", authCode!!)
                 .add("client_id", cleanClientId)
@@ -146,7 +166,12 @@ class YouTubeOAuthHelper(context: Context) {
                 val accessToken = json?.optString("access_token")?.takeIf(String::isNotBlank)
                 if (resp.isSuccessful && accessToken != null) {
                     saveClientId(cleanClientId)
-                    saveAccessToken(accessToken)
+                    if (saveToDriveTokenStore || isDriveFlow) {
+                        saveDriveAccessToken(accessToken)
+                    }
+                    if (scope.contains(YOUTUBE_UPLOAD_SCOPE)) {
+                        saveAccessToken(accessToken)
+                    }
                     Result.success(accessToken)
                 } else {
                     val err = json?.optString("error_description")?.takeIf(String::isNotBlank)
@@ -190,6 +215,8 @@ class YouTubeOAuthHelper(context: Context) {
         private const val PREFS_NAME = "gramtoon_youtube_prefs"
         private const val KEY_CLIENT_ID = "oauth_client_id"
         private const val KEY_ACCESS_TOKEN = "oauth_access_token"
+        private const val KEY_DRIVE_ACCESS_TOKEN = "oauth_drive_access_token"
         const val YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+        const val DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
     }
 }

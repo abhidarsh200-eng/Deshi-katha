@@ -325,6 +325,96 @@ class OpenRouterDirectorService {
         null
     }
 
+    /**
+     * Requests a safe, layered 2.5D/3D declarative JSON [com.example.engine.VectorBlueprintEngine.VectorBlueprint]
+     * in a normalized 200x200 coordinate box for any missing story asset (`bg`, `stage_object`, `prop`, `cutaway_bubble`).
+     * Uses `openrouter/free` first and automatically falls back to live `:free` models on 404/429.
+     */
+    suspend fun generateBlueprintForMissingAsset(
+        apiKey: String,
+        assetId: String,
+        displayName: String,
+        categoryTag: String
+    ): Pair<com.example.engine.VectorBlueprintEngine.VectorBlueprint, String>? = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) return@withContext null
+
+        val isBackground = categoryTag == "bg"
+        val roleGuidance = if (isBackground) {
+            "Design a complete 200x200 stylized 2.5D Indian village backdrop representing \"$displayName\" ($assetId) with sky linearGradient, ground plane, and crisp architectural focal silhouettes."
+        } else {
+            "Design ONE centered, expressive 2.5D/3D Indian comedy cartoon object representing \"$displayName\" ($assetId, slot: $categoryTag) inside [0,0,200,200] with transparent background (do NOT draw a full-square background rectangle)."
+        }
+
+        val systemPrompt = """
+You are a senior 2.5D/3D Indian village comedy vector artist (Panchayat style).
+Return ONLY valid JSON matching this declarative schema (zero markdown fences, zero prose, zero JavaScript):
+{
+  "version": 1,
+  "viewBox": [0, 0, 200, 200],
+  "shapes": [
+    {
+      "type": "roundRect" | "circle" | "ellipse" | "polygon" | "line" | "arc",
+      "x": 40, "y": 40, "w": 120, "h": 80, "r": 12,
+      "fill": { "type": "linearGradient", "colors": ["#FBBF24", "#B45309"], "x1": 40, "y1": 40, "x2": 160, "y2": 120 },
+      "stroke": "#1E1B2E",
+      "lineWidth": 4,
+      "shadowBlur": 8,
+      "opacity": 1.0
+    }
+  ]
+}
+STRICT RULES:
+- $roleGuidance
+- Use 5 to 18 clean layered shapes (`roundRect`, `circle`, `ellipse`, `polygon` with `"points":[[x,y],...]`, `line`, `arc`) with vibrant warm Indian colors, 2-stop `linearGradient`/`radialGradient` fills, bold `#1E1B2E` ink outlines, and `shadowBlur` on key bodies for 2.5D depth.
+- All coordinates MUST stay within [8, 192] so nothing clips at edges.
+        """.trimIndent()
+
+        val userPrompt = "Generate a crisp 2.5D/3D VectorBlueprint JSON for \"$displayName\" (id: \"$assetId\", type: \"$categoryTag\"). Return ONLY valid JSON."
+
+        fun tryBlueprintModel(model: String): com.example.engine.VectorBlueprintEngine.VectorBlueprint? {
+            val payload = JSONObject().apply {
+                put("model", model)
+                put("temperature", 0.3)
+                put("max_tokens", 2400)
+                put(
+                    "messages",
+                    JSONArray().apply {
+                        put(JSONObject().apply { put("role", "system"); put("content", systemPrompt) })
+                        put(JSONObject().apply { put("role", "user"); put("content", userPrompt) })
+                    }
+                )
+            }
+            val request = Request.Builder()
+                .url(OPENROUTER_ENDPOINT)
+                .addHeader("Authorization", "Bearer $cleanKey")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("HTTP-Referer", APP_REFERER)
+                .addHeader("X-Title", APP_TITLE)
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val bodyStr = response.body?.string().orEmpty()
+                val content = JSONObject(bodyStr)
+                    .optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.optString("content")
+                    .orEmpty()
+                return com.example.engine.VectorBlueprintEngine.parseAndValidateBlueprint(content)
+            }
+        }
+
+        runCatching { tryBlueprintModel(PRIMARY_MODEL) }.getOrNull()?.let { return@withContext it to PRIMARY_MODEL }
+        val liveFree = runCatching { fetchLiveFreeModels(cleanKey) }.getOrDefault(emptyList()).take(2)
+        for (model in liveFree) {
+            runCatching { tryBlueprintModel(model) }.getOrNull()?.let { return@withContext it to model }
+        }
+        null
+    }
+
     private fun sanitizeSvgMarkup(rawContent: String, fallbackViewBox: String): String? {
         val stripped = rawContent
             .replace(Regex("```[a-zA-Z]*\\s*"), "")

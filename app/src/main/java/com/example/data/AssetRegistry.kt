@@ -11,7 +11,11 @@ object AssetRegistry {
     const val TOTAL_ARTIFACT_COUNT = 12_480
 
     val backgrounds: List<ArtifactAsset> = listOf(
-        ArtifactAsset("panchayat_bhawan", "Panchayat Bhawan", AssetCategory.BACKGROUNDS, "Iconic village office + courtyard + flagpole (4 lighting layers)", listOf("office", "govt", "day", "evening", "night", "rain"), 240, Color.parseColor("#D99B52")),
+        ArtifactAsset("panchayat_bhawan", "Gram Panchayat Bhawan (Exterior)", AssetCategory.BACKGROUNDS, "Authentic cream-ochre Phulera office, brick cornice, iron grill gate, Sintex tank, flag chabutra & handpump", listOf("office", "govt", "day", "evening", "night", "rain", "phulera"), 240, Color.parseColor("#D99B52")),
+        ArtifactAsset("panchayat_office_interior", "Panchayat Office Interior (3D Room)", AssetCategory.BACKGROUNDS, "Full 3D interior room with Sachiv Ji's wooden desk, govt files, steel almirah, ceiling fan & chairs", listOf("office", "interior", "room", "desk", "sachiv", "phulera"), 235, Color.parseColor("#B8894F")),
+        ArtifactAsset("pradhan_house_aangan", "Pradhan Ji's House & Aangan", AssetCategory.BACKGROUNDS, "Traditional village house with wooden veranda, open courtyard, charpai, neem tree & earthen matkas", listOf("pradhan", "house", "aangan", "charpai", "neem", "phulera"), 230, Color.parseColor("#C27A4B")),
+        ArtifactAsset("shiva_mandir_chowk", "Phulera Shiva Mandir & Chowk", AssetCategory.BACKGROUNDS, "Village temple with shikhara dome, steps, hanging brass bell & courtyard chowk", listOf("mandir", "temple", "shiva", "chowk", "bell", "phulera"), 225, Color.parseColor("#D97706")),
+        ArtifactAsset("water_tanki_market", "Water Tanki & Market Road", AssetCategory.BACKGROUNDS, "Tall overhead concrete Water Tanki with stairs, Chai/Jalebi stall, electric poles & dusty road", listOf("tanki", "water", "market", "chai", "jalebi", "road", "phulera"), 235, Color.parseColor("#0284C7")),
         ArtifactAsset("village_chaupal", "Village Chaupal", AssetCategory.BACKGROUNDS, "Banyan/Peepal tree shade, platform & gossip spot", listOf("banyan", "peepal", "meeting", "charpai"), 215, Color.parseColor("#4D7C4E")),
         ArtifactAsset("chai_tapri", "Chai Tapri", AssetCategory.BACKGROUNDS, "Roadside tea stall, kettle steam & wooden bench", listOf("tea", "evening", "gossip"), 225, Color.parseColor("#C26D3A")),
         ArtifactAsset("khet_farm", "Khet / Mustard Farm", AssetCategory.BACKGROUNDS, "Golden sarson fields, tubewell & open sky", listOf("farm", "fields", "tractor", "mustard"), 240, Color.parseColor("#D4B429")),
@@ -52,8 +56,14 @@ object AssetRegistry {
         ArtifactAsset("charpai", "Woven Charpai", AssetCategory.PROPS, "Traditional wooden & jute-rope khatiya cot", listOf("sit", "chaupal", "rest", "charpai"), 420, Color.parseColor("#A47148")),
         ArtifactAsset("election_banner", "Election Banner", AssetCategory.PROPS, "Fluttering marigold/red chunav campaign banner", listOf("election", "chunav", "banner", "politics"), 410, Color.parseColor("#DC2626")),
         ArtifactAsset("loudspeaker_pole", "Loudspeaker Pole", AssetCategory.PROPS, "Village announcement horn speaker pole with animated sound rings", listOf("announcement", "speaker", "pole", "mela"), 400, Color.parseColor("#64748B")),
+        ArtifactAsset("vip_chair", "VIP Panchayat Chair", AssetCategory.PROPS, "Ornate red-cushioned wooden & brass VIP office chair", listOf("chair", "vip", "panchayat", "furniture"), 450, Color.parseColor("#B91C1C")),
+        ArtifactAsset("broken_chair", "Broken VIP Chair", AssetCategory.PROPS, "Snapped tilted VIP chair with splinters and comic impact lines", listOf("chair", "broken", "comedy", "furniture"), 440, Color.parseColor("#92400E")),
+        ArtifactAsset("office_desk", "Panchayat Office Desk", AssetCategory.PROPS, "Wooden office table with green cloth, inkpot & nameplate", listOf("desk", "office", "panchayat", "furniture"), 460, Color.parseColor("#15803D")),
+        ArtifactAsset("biometric_machine", "Biometric Thumb Scanner", AssetCategory.PROPS, "Digital attendance thumb-scanner terminal with glowing LED", listOf("biometric", "scanner", "tech", "office"), 455, Color.parseColor("#0EA5E9")),
+        ArtifactAsset("tea_kettle", "Aluminum Chai Kettle", AssetCategory.PROPS, "Steaming village chai kettle with glass cups on tray", listOf("chai", "kettle", "tapri", "tea"), 430, Color.parseColor("#94A3B8")),
+        ArtifactAsset("samosa_plate", "Hot Samosa & Chutney Plate", AssetCategory.PROPS, "Steel plate of crisp golden samosas with mint chutney", listOf("samosa", "snack", "food", "plate"), 435, Color.parseColor("#D97706")),
 
-        // 15 Standardized Hand Props (empty hands by default unless explicitly requested)
+        // 19 Standardized Hand Props (empty hands by default unless explicitly requested)
         ArtifactAsset("chai_cup", "Kulhad Chai Cup", AssetCategory.PROPS, "Steaming clay cup of masala chai", listOf("chai", "tapri", "gossip"), 450, Color.parseColor("#C86432")),
         ArtifactAsset("govt_file", "Sarkari File", AssetCategory.PROPS, "Red-ribbon government folder with papers", listOf("office", "sachiv", "panchayat"), 430, Color.parseColor("#B9382C")),
         ArtifactAsset("lantern", "Lalten (Lantern)", AssetCategory.PROPS, "Warm glowing kerosene lantern", listOf("night", "light", "powercut", "lalten"), 390, Color.parseColor("#F59E0B")),
@@ -67,7 +77,11 @@ object AssetRegistry {
         ArtifactAsset("lathi", "Bamboo Lathi Stick", AssetCategory.PROPS, "Traditional polished bamboo danda", listOf("lathi", "danda", "police", "elder"), 340, Color.parseColor("#8D5B4C")),
         ArtifactAsset("cash_bundle", "500-Rupee Cash Bundle", AssetCategory.PROPS, "Wrapped gaddi cash bundle for comedy bribes & ATM gags", listOf("cash", "money", "atm", "rupee"), 370, Color.parseColor("#16A34A")),
         ArtifactAsset("sweets_box", "Mithai Sweets Box", AssetCategory.PROPS, "Festive red & gold ribboned laddu box", listOf("sweets", "mithai", "wedding", "celebration"), 360, Color.parseColor("#DC2626")),
-        ArtifactAsset("clipboard", "Inspection Clipboard", AssetCategory.PROPS, "Official wooden checklist board with pen & paper", listOf("audit", "school", "bdo", "clipboard"), 350, Color.parseColor("#92400E"))
+        ArtifactAsset("clipboard", "Inspection Clipboard", AssetCategory.PROPS, "Official wooden checklist board with pen & paper", listOf("audit", "school", "bdo", "clipboard"), 350, Color.parseColor("#92400E")),
+        ArtifactAsset("dhaniya_mirchi", "Dhaniya-Mirchi Bundle", AssetCategory.PROPS, "Fresh tied bundle of green coriander & red chillies", listOf("sabzi", "dhaniya", "mirchi", "market"), 355, Color.parseColor("#16A34A")),
+        ArtifactAsset("chappal", "Desi Rubber Chappal", AssetCategory.PROPS, "Blue-white Hawaiian slapstick chappal sandal", listOf("chappal", "comedy", "slapstick"), 365, Color.parseColor("#0284C7")),
+        ArtifactAsset("english_notice", "Sarkari Notice Letter", AssetCategory.PROPS, "Official stamped government notice envelope & sheet", listOf("notice", "letter", "english", "office"), 360, Color.parseColor("#2563EB")),
+        ArtifactAsset("biometric_error", "Biometric Error Flash", AssetCategory.PROPS, "Flashing red ERROR! screen alert popup card", listOf("error", "biometric", "red", "comedy"), 375, Color.parseColor("#EF4444"))
     )
 
     val effects: List<ArtifactAsset> = listOf(

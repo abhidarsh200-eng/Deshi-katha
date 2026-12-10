@@ -28,9 +28,15 @@ import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +53,10 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +108,8 @@ fun DirectorInputPanel(
     onPickIntroMusic: () -> Unit,
     onClearIntroMusic: () -> Unit,
     onPreviewIntro: () -> Unit,
+    onToggleBrandedOutro: () -> Unit,
+    onPreviewBrandedOutro: () -> Unit,
     onUpdateFullBuildScript: (String) -> Unit,
     onClearBuildScript: () -> Unit,
     onPickProductionDirectorJson: () -> Unit,
@@ -111,6 +123,19 @@ fun DirectorInputPanel(
     onToggleAuditSuggestion: (String) -> Unit,
     onApplySelectedSuggestions: () -> Unit,
     onResetToOriginalJson: () -> Unit,
+    onClearProjectNewEpisode: () -> Unit,
+    onToggleViralFxMaster: (Boolean) -> Unit = {},
+    onToggleBreakingNewsTicker: (Boolean) -> Unit = {},
+    onToggleNoticeBoardShoutouts: (Boolean) -> Unit = {},
+    onToggleEasterEggs: (Boolean) -> Unit = {},
+    onUpdateViewerShoutouts: (String) -> Unit = {},
+    onRenderAndSchedule7PmUpload: () -> Unit = {},
+    onLoadLatestEpisodeFromDrive: () -> Unit = {},
+    onUpdateDriveClientIdAndSync: (String) -> Unit = {},
+    onPublishAllInOne: () -> Unit = {},
+    onCancelAllInOneQueue: () -> Unit = {},
+    onOpenYouTubeUrl: (String) -> Unit = {},
+    onToggleInstagramReels: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     CardWithStudioFrame(modifier = modifier) {
@@ -150,6 +175,21 @@ fun DirectorInputPanel(
                 )
             }
         }
+
+        // Compact Live Daily 3 PM – 9 PM IST Window Banner + 1-Tap 7 PM Schedule Button
+        DailyStudioWindowBanner(
+            state = state,
+            onRenderAndSchedule7PmUpload = onRenderAndSchedule7PmUpload
+        )
+
+        // Unified 1-Button All-in-One Queue (Main 16:9 + 3 Sequential 9:16 Shorts)
+        AllInOnePublishSection(
+            state = state,
+            onPublishAllInOne = onPublishAllInOne,
+            onCancelAllInOneQueue = onCancelAllInOneQueue,
+            onOpenYouTubeUrl = onOpenYouTubeUrl,
+            onToggleInstagramReels = onToggleInstagramReels
+        )
 
         // ONLY 2 Clean Mode Tabs:
         // Tab 1: MP4 + JSON + Script
@@ -247,7 +287,10 @@ fun DirectorInputPanel(
             onToggleAuditExpanded = onToggleAuditExpanded,
             onToggleAuditSuggestion = onToggleAuditSuggestion,
             onApplySelectedSuggestions = onApplySelectedSuggestions,
-            onResetToOriginalJson = onResetToOriginalJson
+            onResetToOriginalJson = onResetToOriginalJson,
+            onClearProjectNewEpisode = onClearProjectNewEpisode,
+            onLoadLatestEpisodeFromDrive = onLoadLatestEpisodeFromDrive,
+            onUpdateDriveClientIdAndSync = onUpdateDriveClientIdAndSync
         )
 
         // Transparent AI / Sync Status Banner
@@ -322,6 +365,18 @@ fun DirectorInputPanel(
                 )
             }
         }
+
+        HorizontalDivider(color = StudioOutline)
+
+        // Optional ✨ Viral FX Pack (Default: ALL OFF — 1-Tap Master Switch + Expandable Pills + Viewer Shoutouts)
+        ViralFxPackCard(
+            state = state,
+            onToggleMaster = onToggleViralFxMaster,
+            onToggleBreakingNews = onToggleBreakingNewsTicker,
+            onToggleShoutouts = onToggleNoticeBoardShoutouts,
+            onToggleEasterEggs = onToggleEasterEggs,
+            onUpdateViewerShoutouts = onUpdateViewerShoutouts
+        )
 
         HorizontalDivider(color = StudioOutline)
 
@@ -703,6 +758,68 @@ fun DirectorInputPanel(
                     }
                 }
 
+                // Auto Branded 5.5s "Subscribe to DESHI KATHA" Outro Toggle + Preview
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto Branded Outro (5.5s)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Appends \"Subscribe to DESHI KATHA\" end-screen + starting music replay",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            onClick = onPreviewBrandedOutro,
+                            shape = RoundedCornerShape(8.dp),
+                            color = MarigoldPrimary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, MarigoldPrimary.copy(alpha = 0.7f)),
+                            modifier = Modifier.testTag("preview_branded_outro_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "Preview Outro on Canvas",
+                                    tint = MarigoldPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Preview",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MarigoldPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = intro.includeBrandedOutro,
+                            onCheckedChange = { onToggleBrandedOutro() },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color(0xFF1A1200),
+                                checkedTrackColor = MarigoldPrimary
+                            ),
+                            modifier = Modifier.testTag("toggle_branded_outro")
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -953,6 +1070,212 @@ fun DirectorInputPanel(
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ViralFxPackCard(
+    state: StudioUiState,
+    onToggleMaster: (Boolean) -> Unit,
+    onToggleBreakingNews: (Boolean) -> Unit,
+    onToggleShoutouts: (Boolean) -> Unit,
+    onToggleEasterEggs: (Boolean) -> Unit,
+    onUpdateViewerShoutouts: (String) -> Unit
+) {
+    val cfg = state.viralFxConfig
+    var expanded by rememberSaveable { mutableStateOf(cfg.masterEnabled) }
+    val activeCount = listOf(
+        cfg.isBreakingNewsActive,
+        cfg.isNoticeBoardShoutoutsActive,
+        cfg.isEasterEggsActive
+    ).count { it }
+    val mergedShoutouts = cfg.resolvedShoutoutNames(state.episode.viewerShoutouts)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = StudioObsidian,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (cfg.masterEnabled && activeCount > 0) MarigoldPrimary.copy(alpha = 0.7f) else StudioOutline
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("viral_fx_pack_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (cfg.masterEnabled) MarigoldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "✨ Viral FX Pack",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (cfg.masterEnabled && activeCount > 0) {
+                                "$activeCount/3 active in Live Preview & MP4 Export"
+                            } else {
+                                "OFF (Clean studio workflow • 1 tap to enable)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (cfg.masterEnabled && activeCount > 0) PeacockTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("viral_fx_expand_button")
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse Viral FX options" else "Expand Viral FX options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = cfg.masterEnabled,
+                    onCheckedChange = { enabled ->
+                        onToggleMaster(enabled)
+                        if (enabled) expanded = true
+                    },
+                    modifier = Modifier.testTag("viral_fx_master_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = StudioObsidian,
+                        checkedTrackColor = MarigoldPrimary
+                    )
+                )
+            }
+
+            AnimatedVisibility(visible = expanded || cfg.masterEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ViralTogglePill(
+                            label = "📺 Breaking News Ticker",
+                            checked = cfg.isBreakingNewsActive,
+                            testTag = "viral_fx_breaking_news_pill",
+                            onToggle = { onToggleBreakingNews(!cfg.isBreakingNewsActive) }
+                        )
+                        ViralTogglePill(
+                            label = "📌 Notice Board Shoutouts",
+                            checked = cfg.isNoticeBoardShoutoutsActive,
+                            testTag = "viral_fx_shoutouts_pill",
+                            onToggle = { onToggleShoutouts(!cfg.isNoticeBoardShoutoutsActive) }
+                        )
+                        ViralTogglePill(
+                            label = "🥚 Phulera Easter Eggs",
+                            checked = cfg.isEasterEggsActive,
+                            testTag = "viral_fx_easter_eggs_pill",
+                            onToggle = { onToggleEasterEggs(!cfg.isEasterEggsActive) }
+                        )
+                    }
+
+                    // Optional Viewer Shoutouts Input (rendered onto Panchayat Bhawan wall board when Notice Board Shoutouts is ON)
+                    OutlinedTextField(
+                        value = cfg.viewerShoutoutsRaw,
+                        onValueChange = onUpdateViewerShoutouts,
+                        label = { Text("Viewer Shoutouts (Optional • comma-separated)") },
+                        placeholder = { Text("Rahul, Priya, Amit") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        supportingText = {
+                            val hint = if (mergedShoutouts.isNotEmpty()) {
+                                "On Notice Board (आज के खास दर्शक): ${mergedShoutouts.take(5).joinToString(", ")}"
+                            } else {
+                                "Also reads top-level JSON viewer_shoutouts[] when toggle is ON"
+                            }
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("viewer_shoutouts_input"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = PeacockTeal,
+                            unfocusedBorderColor = StudioOutline,
+                            focusedContainerColor = StudioSurface,
+                            unfocusedContainerColor = StudioSurface
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ViralTogglePill(
+    label: String,
+    checked: Boolean,
+    testTag: String,
+    onToggle: () -> Unit
+) {
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(20.dp),
+        color = if (checked) MarigoldPrimary.copy(alpha = 0.22f) else StudioSurfaceElevated,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (checked) MarigoldPrimary else StudioOutline
+        ),
+        modifier = Modifier
+            .height(48.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                color = if (checked) MarigoldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = if (checked) "ON" else "OFF",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (checked) PeacockTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

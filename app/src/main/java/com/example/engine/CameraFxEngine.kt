@@ -39,6 +39,7 @@ data class CameraFxPreset(
 class CameraFxEngine {
 
     private var presets: Map<String, CameraFxPreset> = defaultPresets()
+    val cinemaRigState: CinemaDroneDirector.CameraRigState = CinemaDroneDirector.CameraRigState()
     var activeCue: CameraCue = CameraCue.WIDE_TWO_SHOT
         private set
     private var triggerTimeSec: Float = 0f
@@ -47,12 +48,24 @@ class CameraFxEngine {
     private var transformSaveCount: Int = -1
     private var lastFrameBwActive: Boolean = false
 
-    // Smooth ease-in/ease-out camera state (camX, camY, camZoom, camTilt)
+    // Smooth cubic ease-in-out camera state (camX, camY, camZoom, camTilt)
     private var currentCamXNorm: Float = 0.5f
     private var currentCamYNorm: Float = 0.52f
     private var currentCamZoom: Float = 1.0f
     private var currentCamTiltDeg: Float = 0f
     private var lastFrameTimeSec: Float = -1f
+
+    // True time-based cubic ease-in-out shot transition anchors
+    private var shotFromXNorm: Float = 0.5f
+    private var shotFromYNorm: Float = 0.52f
+    private var shotFromZoom: Float = 1.0f
+    private var shotFromTiltDeg: Float = 0f
+    private var shotTargetXNorm: Float = 0.5f
+    private var shotTargetYNorm: Float = 0.52f
+    private var shotTargetZoom: Float = 1.0f
+    private var shotTargetTiltDeg: Float = 0f
+    private var shotTransitionStartSec: Float = -10f
+    private var shotTransitionDurSec: Float = 0.45f
 
     // Legacy fallback transition anchors
     private var fromZoom: Float = 1.0f
@@ -63,8 +76,19 @@ class CameraFxEngine {
     private var lastAppliedFocusYNorm: Float = 0.52f
 
     private val grayscalePaint = Paint().apply {
-        val matrix = ColorMatrix().apply { setSaturation(0f) }
-        colorFilter = ColorMatrixColorFilter(matrix)
+        val satMatrix = ColorMatrix().apply { setSaturation(0f) }
+        val contrast = 1.28f
+        val translate = (-0.5f * contrast + 0.5f) * 255f - 8f
+        val contrastMatrix = ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, translate,
+                0f, contrast, 0f, 0f, translate,
+                0f, 0f, contrast, 0f, translate,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        satMatrix.postConcat(contrastMatrix)
+        colorFilter = ColorMatrixColorFilter(satMatrix)
     }
     private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -123,9 +147,20 @@ class CameraFxEngine {
         currentCamYNorm = 0.52f
         currentCamZoom = 1.0f
         currentCamTiltDeg = 0f
+        shotFromXNorm = 0.5f
+        shotFromYNorm = 0.52f
+        shotFromZoom = 1.0f
+        shotFromTiltDeg = 0f
+        shotTargetXNorm = 0.5f
+        shotTargetYNorm = 0.52f
+        shotTargetZoom = 1.0f
+        shotTargetTiltDeg = 0f
+        shotTransitionStartSec = -10f
+        shotTransitionDurSec = 0.45f
         lastFrameTimeSec = -1f
         isManualBwArmed = false
         lastFrameBwActive = false
+        cinemaRigState.reset()
     }
 
     fun getPreset(cue: CameraCue): CameraFxPreset =
@@ -143,6 +178,209 @@ class CameraFxEngine {
 
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
+    data class ComputedCameraTransform(
+        val focusX: Float,
+        val focusY: Float,
+        val zoom: Float,
+        val tiltDeg: Float,
+        val tx: Float,
+        val ty: Float,
+        val isBwActive: Boolean
+    )
+
+    /**
+     * Evaluates smooth camera transform for a frame and opens the <=1.5s B&W freeze layer if armed.
+     * Pair with [applyPlaneTransform] (0.3f sky, 0.7f midground, 1.0f foreground) and [endParallaxCameraScene].
+     */
+    fun beginParallaxCameraScene(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        activeSpeakerX: Float,
+        activeSpeakerY: Float,
+        timeSec: Float,
+        shotPlan: AutoCameraDirector.ShotPlan? = null
+    ): ComputedCameraTransform {
+        val preset = getPreset(activeCue)
+        val elapsed = (timeSec - triggerTimeSec).coerceAtLeast(0f)
+
+        val manualBwWindow = isManualBwArmed &&
+            activeCue == CameraCue.AWKWARD_FREEZE_BW &&
+            elapsed in 0f..1.5f
+        if (isManualBwArmed && elapsed > 1.5f) {
+            isManualBwArmed = false
+        }
+        val explicitPlanBwWindow = shotPlan != null &&
+            shotPlan.isExplicitBwWindowActive &&
+            shotPlan.bwFreezeElapsedSec in 0f..1.5f
+        val isBwActive = explicitPlanBwWindow || (shotPlan == null && manualBwWindow)
+        lastFrameBwActive = isBwActive
+
+        grayscaleLayerSaveCount = if (isBwActive) {
+            canvas.saveLayer(0f, 0f, width, height, grayscalePaint)
+        } else {
+            -1
+        }
+        transformSaveCount = -1
+
+        if (shotPlan != null) {
+            val jumped = lastFrameTimeSec < 0f || abs(timeSec - lastFrameTimeSec) > 0.75f || timeSec < lastFrameTimeSec - 0.05f
+            lastFrameTimeSec = timeSec
+
+            val desiredX = shotPlan.targetXNorm.coerceIn(0.18f, 0.82f)
+            val desiredY = shotPlan.targetYNorm.coerceIn(0.28f, 0.72f)
+            val desiredZoom = shotPlan.targetZoom.coerceIn(1.00f, 1.56f)
+            val desiredTilt = shotPlan.targetTiltDeg.coerceIn(-2.4f, 2.4f)
+            val easeDur = shotPlan.easeDurationSec.coerceIn(0.22f, 0.88f)
+
+            if (jumped) {
+                currentCamXNorm = desiredX
+                currentCamYNorm = desiredY
+                currentCamZoom = desiredZoom
+                currentCamTiltDeg = desiredTilt
+                shotFromXNorm = desiredX
+                shotFromYNorm = desiredY
+                shotFromZoom = desiredZoom
+                shotFromTiltDeg = desiredTilt
+                shotTargetXNorm = desiredX
+                shotTargetYNorm = desiredY
+                shotTargetZoom = desiredZoom
+                shotTargetTiltDeg = desiredTilt
+                shotTransitionStartSec = timeSec - easeDur
+                shotTransitionDurSec = easeDur
+            } else {
+                val targetChanged = abs(desiredX - shotTargetXNorm) > 0.015f ||
+                    abs(desiredY - shotTargetYNorm) > 0.015f ||
+                    abs(desiredZoom - shotTargetZoom) > 0.015f ||
+                    abs(desiredTilt - shotTargetTiltDeg) > 0.12f
+                if (targetChanged) {
+                    shotFromXNorm = currentCamXNorm
+                    shotFromYNorm = currentCamYNorm
+                    shotFromZoom = currentCamZoom
+                    shotFromTiltDeg = currentCamTiltDeg
+                    shotTargetXNorm = desiredX
+                    shotTargetYNorm = desiredY
+                    shotTargetZoom = desiredZoom
+                    shotTargetTiltDeg = desiredTilt
+                    shotTransitionStartSec = timeSec
+                    shotTransitionDurSec = easeDur
+                }
+                val transProgress = ((timeSec - shotTransitionStartSec) / shotTransitionDurSec.coerceAtLeast(0.18f)).coerceIn(0f, 1f)
+                val cubicT = easeInOutCubic(transProgress)
+                currentCamXNorm = lerp(shotFromXNorm, shotTargetXNorm, cubicT).coerceIn(0.18f, 0.82f)
+                currentCamYNorm = lerp(shotFromYNorm, shotTargetYNorm, cubicT).coerceIn(0.28f, 0.72f)
+                currentCamZoom = lerp(shotFromZoom, shotTargetZoom, cubicT).coerceIn(1.00f, 1.56f)
+                currentCamTiltDeg = lerp(shotFromTiltDeg, shotTargetTiltDeg, cubicT).coerceIn(-2.4f, 2.4f)
+            }
+
+            val focusX = currentCamXNorm * width
+            val focusY = currentCamYNorm * height
+
+            // Subtle cinema handheld camera micro-drift (breathing life into every frame without motion sickness)
+            val driftScale = if (isBwActive) 0f else 1f
+            var extraTx = sin(timeSec * 0.85f) * 3.4f * driftScale
+            var extraTy = cos(timeSec * 1.15f) * 2.2f * driftScale
+            var extraRot = sin(timeSec * 0.55f) * 0.14f * driftScale
+
+            val progress = (elapsed / preset.durationSec.coerceAtLeast(0.18f)).coerceIn(0f, 1f)
+            val easeOutCubic = 1f - (1f - progress) * (1f - progress) * (1f - progress)
+
+            when (activeCue) {
+                CameraCue.WHIP_PAN_REACTION -> {
+                    val whipDecay = (1f - easeOutCubic)
+                    val direction = if (shotPlan.targetXNorm >= 0.5f) 1f else -1f
+                    extraTx += direction * preset.panAmp * 0.50f * whipDecay
+                }
+                CameraCue.COMIC_SHAKE, CameraCue.SHAKE -> {
+                    val decay = exp(-elapsed * 3.8).toFloat().coerceIn(0.08f, 1f)
+                    extraTx += sin(timeSec * 58f) * preset.shakeAmp * decay
+                    extraTy += cos(timeSec * 73f) * (preset.shakeAmp * 0.72f) * decay
+                    extraRot += sin(timeSec * 44f) * 1.4f * decay
+                }
+                CameraCue.RAIN_STORM_OVERLAY -> {
+                    extraTx += sin(timeSec * 19f) * preset.shakeAmp
+                }
+                CameraCue.NIGHT_FIREFLIES_FX -> {
+                    extraTx += sin(timeSec * 0.5f) * (preset.panAmp * 0.6f)
+                }
+                CameraCue.SPEED_LINES_RUN -> {
+                    extraTx += sin(timeSec * 52f) * preset.shakeAmp
+                    extraTy += cos(timeSec * 64f) * (preset.shakeAmp * 0.65f)
+                }
+                else -> Unit
+            }
+
+            val maxSafeTx = width * 0.10f
+            val maxSafeTy = height * 0.08f
+            val safeTx = extraTx.coerceIn(-maxSafeTx, maxSafeTx)
+            val safeTy = extraTy.coerceIn(-maxSafeTy, maxSafeTy)
+            val totalTilt = (currentCamTiltDeg + extraRot).coerceIn(-2.8f, 2.8f)
+
+            lastAppliedZoom = currentCamZoom
+            lastAppliedFocusXNorm = currentCamXNorm
+            lastAppliedFocusYNorm = currentCamYNorm
+
+            return ComputedCameraTransform(
+                focusX = focusX,
+                focusY = focusY,
+                zoom = currentCamZoom,
+                tiltDeg = totalTilt,
+                tx = safeTx,
+                ty = safeTy,
+                isBwActive = isBwActive
+            )
+        }
+
+        val fallbackFocusX = activeSpeakerX.coerceIn(0.18f * width, 0.82f * width)
+        val fallbackFocusY = activeSpeakerY.coerceIn(0.28f * height, 0.72f * height)
+        return ComputedCameraTransform(
+            focusX = fallbackFocusX,
+            focusY = fallbackFocusY,
+            zoom = preset.zoom.coerceIn(1.0f, 1.56f),
+            tiltDeg = 0f,
+            tx = 0f,
+            ty = 0f,
+            isBwActive = isBwActive
+        )
+    }
+
+    /**
+     * Applies depth-scaled camera transform for a 2.5D parallax plane:
+     * `0.30f` (distant sky/clouds/hills), `0.70f` (midground buildings), `1.0f` (foreground cast + props).
+     */
+    fun applyPlaneTransform(
+        canvas: Canvas,
+        transform: ComputedCameraTransform,
+        parallaxFactor: Float
+    ): Int {
+        val saveCount = canvas.save()
+        val f = parallaxFactor.coerceIn(0f, 1.25f)
+        val planeZoom = 1f + (transform.zoom - 1f) * f
+        if (abs(planeZoom - 1.0f) > 0.001f) {
+            canvas.scale(planeZoom, planeZoom, transform.focusX, transform.focusY)
+        }
+        val planeTilt = transform.tiltDeg * f
+        if (abs(planeTilt) > 0.02f) {
+            canvas.rotate(planeTilt, transform.focusX, transform.focusY)
+        }
+        val planeTx = transform.tx * f
+        val planeTy = transform.ty * f
+        if (abs(planeTx) > 0.1f || abs(planeTy) > 0.1f) {
+            canvas.translate(planeTx, planeTy)
+        }
+        return saveCount
+    }
+
+    fun endParallaxCameraScene(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        timeSec: Float,
+        shotPlan: AutoCameraDirector.ShotPlan? = null
+    ) {
+        renderOverlayFX(canvas, width, height, timeSec, shotPlan)
+    }
+
     /**
      * Called BEFORE drawing background & characters.
      * Integrates AutoCameraDirector.ShotPlan for smooth eased cinematography (`camX`, `camY`, `camZoom`, `camTilt`),
@@ -157,6 +395,20 @@ class CameraFxEngine {
         timeSec: Float,
         shotPlan: AutoCameraDirector.ShotPlan? = null
     ) {
+        if (shotPlan != null) {
+            val computed = beginParallaxCameraScene(
+                canvas = canvas,
+                width = width,
+                height = height,
+                activeSpeakerX = activeSpeakerX,
+                activeSpeakerY = activeSpeakerY,
+                timeSec = timeSec,
+                shotPlan = shotPlan
+            )
+            transformSaveCount = applyPlaneTransform(canvas, computed, parallaxFactor = 1.0f)
+            return
+        }
+
         val preset = getPreset(activeCue)
         val elapsed = (timeSec - triggerTimeSec).coerceAtLeast(0f)
 
@@ -184,81 +436,6 @@ class CameraFxEngine {
 
         transformSaveCount = canvas.save()
 
-        if (shotPlan != null) {
-            // Smooth frame-rate-independent eased interpolation toward AutoCameraDirector target
-            val dt = if (lastFrameTimeSec < 0f || abs(timeSec - lastFrameTimeSec) > 0.75f) {
-                // Scrubbed/seeked or first frame -> snap cleanly without stale drift
-                1f
-            } else {
-                (timeSec - lastFrameTimeSec).coerceIn(0.008f, 0.12f)
-            }
-            lastFrameTimeSec = timeSec
-
-            val easeDur = shotPlan.easeDurationSec.coerceIn(0.16f, 0.90f)
-            val alpha = if (dt >= 0.99f) 1f else (1f - exp((-dt * 4.8f / easeDur).toDouble()).toFloat()).coerceIn(0.08f, 1f)
-            val smoothAlpha = easeInOutCubic(alpha).coerceAtLeast(alpha * 0.72f)
-
-            currentCamXNorm = lerp(currentCamXNorm, shotPlan.targetXNorm, smoothAlpha).coerceIn(0.18f, 0.82f)
-            currentCamYNorm = lerp(currentCamYNorm, shotPlan.targetYNorm, smoothAlpha).coerceIn(0.28f, 0.72f)
-            currentCamZoom = lerp(currentCamZoom, shotPlan.targetZoom, smoothAlpha).coerceIn(1.00f, 1.56f)
-            currentCamTiltDeg = lerp(currentCamTiltDeg, shotPlan.targetTiltDeg, smoothAlpha).coerceIn(-2.4f, 2.4f)
-
-            val focusX = currentCamXNorm * width
-            val focusY = currentCamYNorm * height
-
-            // Optional additive kinetic motion for explicit comic FX cues (clamped strictly inside 15% overscan!)
-            var extraTx = 0f
-            var extraTy = 0f
-            var extraRot = 0f
-            val progress = (elapsed / preset.durationSec.coerceAtLeast(0.18f)).coerceIn(0f, 1f)
-            val easeOutCubic = 1f - (1f - progress) * (1f - progress) * (1f - progress)
-
-            when (activeCue) {
-                CameraCue.WHIP_PAN_REACTION -> {
-                    val whipDecay = (1f - easeOutCubic)
-                    val direction = if (shotPlan.targetXNorm >= 0.5f) 1f else -1f
-                    extraTx = direction * preset.panAmp * 0.50f * whipDecay
-                }
-                CameraCue.COMIC_SHAKE, CameraCue.SHAKE -> {
-                    val decay = exp(-elapsed * 3.8).toFloat().coerceIn(0.08f, 1f)
-                    extraTx = sin(timeSec * 58f) * preset.shakeAmp * decay
-                    extraTy = cos(timeSec * 73f) * (preset.shakeAmp * 0.72f) * decay
-                    extraRot = sin(timeSec * 44f) * 1.4f * decay
-                }
-                CameraCue.RAIN_STORM_OVERLAY -> {
-                    extraTx = sin(timeSec * 19f) * preset.shakeAmp
-                }
-                CameraCue.NIGHT_FIREFLIES_FX -> {
-                    extraTx = sin(timeSec * 0.5f) * (preset.panAmp * 0.6f)
-                }
-                CameraCue.SPEED_LINES_RUN -> {
-                    extraTx = sin(timeSec * 52f) * preset.shakeAmp
-                    extraTy = cos(timeSec * 64f) * (preset.shakeAmp * 0.65f)
-                }
-                else -> Unit
-            }
-
-            // Guarantee zero side-edge bleed even at maximum pan + shake + tilt (15% background overscan)
-            val maxSafeTx = width * 0.10f
-            val maxSafeTy = height * 0.08f
-            val safeTx = extraTx.coerceIn(-maxSafeTx, maxSafeTx)
-            val safeTy = extraTy.coerceIn(-maxSafeTy, maxSafeTy)
-            val totalTilt = (currentCamTiltDeg + extraRot).coerceIn(-2.8f, 2.8f)
-
-            canvas.scale(currentCamZoom, currentCamZoom, focusX, focusY)
-            if (abs(totalTilt) > 0.02f) {
-                canvas.rotate(totalTilt, focusX, focusY)
-            }
-            if (abs(safeTx) > 0.1f || abs(safeTy) > 0.1f) {
-                canvas.translate(safeTx, safeTy)
-            }
-
-            lastAppliedZoom = currentCamZoom
-            lastAppliedFocusXNorm = currentCamXNorm
-            lastAppliedFocusYNorm = currentCamYNorm
-            return
-        }
-
         // Legacy fallback when shotPlan is omitted
         val transitionDur = preset.durationSec.coerceAtLeast(0.18f)
         val progress = (elapsed / transitionDur).coerceIn(0f, 1f)
@@ -281,17 +458,18 @@ class CameraFxEngine {
         var appliedZoom = 1.0f
 
         when (activeCue) {
-            CameraCue.WIDE, CameraCue.WIDE_TWO_SHOT -> {
+            CameraCue.WIDE, CameraCue.WIDE_TWO_SHOT, CameraCue.DRONE_ESTABLISHING, CameraCue.STEADICAM_ORBIT -> {
                 appliedZoom = lerp(fromZoom, preset.zoom, smoothT)
                 if (abs(appliedZoom - 1.0f) > 0.002f) {
                     canvas.scale(appliedZoom, appliedZoom, focusX, focusY)
                 }
             }
-            CameraCue.ZOOM_LEFT_SPEAKER, CameraCue.ZOOM_RIGHT_SPEAKER, CameraCue.ZOOM_SPEAKER -> {
+            CameraCue.ZOOM_LEFT_SPEAKER, CameraCue.ZOOM_RIGHT_SPEAKER, CameraCue.ZOOM_SPEAKER,
+            CameraCue.OTS_LEFT, CameraCue.OTS_RIGHT, CameraCue.FACE_ZOOM, CameraCue.LOW_ANGLE_DRAMA -> {
                 appliedZoom = lerp(fromZoom, preset.zoom, smoothT)
                 canvas.scale(appliedZoom, appliedZoom, focusX, focusY)
             }
-            CameraCue.DEADPAN_ZOOM_IN -> {
+            CameraCue.DEADPAN_ZOOM_IN, CameraCue.DEADPAN_STARE -> {
                 appliedZoom = lerp(fromZoom.coerceAtLeast(1.04f), preset.zoom, smoothT)
                 canvas.scale(appliedZoom, appliedZoom, focusX, focusY)
             }
@@ -380,16 +558,31 @@ class CameraFxEngine {
         val elapsed = (timeSec - triggerTimeSec).coerceAtLeast(0f)
         val bwActive = lastFrameBwActive
         lastFrameBwActive = false
+        val isVerticalPortrait = height > width
 
         val effectiveOverlay = when {
             preset.overlay == "awkward_bw_frame" && !bwActive -> "soft_vignette"
+            isVerticalPortrait && (preset.overlay == "whip_blur_streaks" || preset.overlay == "impact_flash") -> "soft_vignette"
             else -> preset.overlay
         }
 
         when (effectiveOverlay) {
             "deadpan_vignette", "soft_vignette" -> {
-                val alpha = if (effectiveOverlay == "deadpan_vignette") 165 else 92
+                val alpha = when {
+                    bwActive -> 192
+                    effectiveOverlay == "deadpan_vignette" -> 165
+                    else -> 92
+                }
                 drawVignette(canvas, width, height, alpha)
+                if (bwActive) {
+                    val bwElapsed = shotPlan?.bwFreezeElapsedSec ?: elapsed
+                    val flash = (exp(-bwElapsed * 11.0) * 115).toInt().coerceIn(0, 120)
+                    if (flash > 4) {
+                        overlayPaint.shader = null
+                        overlayPaint.color = Color.argb(flash, 255, 255, 255)
+                        canvas.drawRect(0f, 0f, width, height, overlayPaint)
+                    }
+                }
             }
             "whip_blur_streaks" -> {
                 val streakStrength = exp(-elapsed * 5.2).toFloat().coerceIn(0f, 1f)
@@ -463,22 +656,57 @@ class CameraFxEngine {
             }
             "speed_lines" -> {
                 drawSpeedLines(canvas, width, height, timeSec, intensity = 0.92f, warmColor = false)
+                drawVignette(canvas, width, height, 68)
+            }
+            else -> {
+                // Soft cinematic edge vignette on every frame (gently deepens on close-ups without obstructing subtitles)
+                val zoomBoost = ((currentCamZoom - 1.0f) * 75f).toInt().coerceIn(0, 42)
+                drawVignette(canvas, width, height, 54 + zoomBoost)
+            }
+        }
+
+        // Shocked / record_scratch subtle radial comic speed-lines around outer frame edges for 0.8s
+        if (shotPlan?.isShockedSpeedLinesActive == true &&
+            effectiveOverlay != "speed_lines" &&
+            effectiveOverlay != "impact_flash"
+        ) {
+            val sElapsed = shotPlan.shockedSpeedLinesElapsedSec.coerceIn(0f, 0.8f)
+            val fadeIn = (sElapsed / 0.08f).coerceIn(0f, 1f)
+            val fadeOut = (1f - ((sElapsed - 0.16f) / 0.64f).coerceIn(0f, 1f))
+            val edgeIntensity = (fadeIn * fadeOut * 0.72f).coerceIn(0f, 0.75f)
+            if (edgeIntensity > 0.04f) {
+                drawEdgeShockSpeedLines(canvas, width, height, timeSec, edgeIntensity)
             }
         }
         // Broadcast-clean export: NEVER draw debug/HUD FX badges onto the Canvas!
         // Status pills live strictly in the editor Compose UI outside the video render pipeline.
     }
 
+    private var cachedVignetteW = -1f
+    private var cachedVignetteH = -1f
+    private var cachedVignetteAlpha = -1
+    private var cachedVignetteShader: RadialGradient? = null
+
     private fun drawVignette(canvas: Canvas, width: Float, height: Float, edgeAlpha: Int) {
-        val cx = width * 0.5f
-        val cy = height * 0.5f
-        val radius = maxOf(width, height) * 0.68f
-        overlayPaint.shader = RadialGradient(
-            cx, cy, radius,
-            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(edgeAlpha, 8, 6, 16)),
-            floatArrayOf(0f, 0.56f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        if (cachedVignetteShader == null ||
+            cachedVignetteW != width ||
+            cachedVignetteH != height ||
+            cachedVignetteAlpha != edgeAlpha
+        ) {
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val radius = maxOf(width, height) * 0.68f
+            cachedVignetteShader = RadialGradient(
+                cx, cy, radius,
+                intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(edgeAlpha, 8, 6, 16)),
+                floatArrayOf(0f, 0.56f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            cachedVignetteW = width
+            cachedVignetteH = height
+            cachedVignetteAlpha = edgeAlpha
+        }
+        overlayPaint.shader = cachedVignetteShader
         canvas.drawRect(0f, 0f, width, height, overlayPaint)
         overlayPaint.shader = null
     }
@@ -511,6 +739,42 @@ class CameraFxEngine {
                 Color.argb((intensity * 195).toInt(), 255, 200, 56)
             } else {
                 Color.argb((intensity * 180).toInt(), 255, 255, 255)
+            }
+            canvas.drawLine(x1, y1, x2, y2, linePaint)
+        }
+    }
+
+    /**
+     * Subtle radial comic speed-lines strictly along the outer frame border (leaving character faces clear)
+     * triggered for 0.8s on `SHOCKED` reactions or `record_scratch` SFX.
+     */
+    private fun drawEdgeShockSpeedLines(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        timeSec: Float,
+        intensity: Float
+    ) {
+        val cx = width * 0.5f
+        val cy = height * 0.46f
+        val outerR = maxOf(width, height) * 0.74f
+        val count = 36
+        val phaseShift = timeSec * 16f
+
+        for (i in 0 until count) {
+            val angle = (i.toDouble() / count) * 2.0 * PI + sin(i * 2.7 + phaseShift) * 0.025
+            val innerFactor = 0.43f + 0.09f * abs(sin(i * 1.7f + phaseShift))
+            val innerR = maxOf(width, height) * innerFactor
+            val x1 = cx + cos(angle).toFloat() * innerR
+            val y1 = cy + sin(angle).toFloat() * innerR * 0.66f
+            val x2 = cx + cos(angle).toFloat() * outerR
+            val y2 = cy + sin(angle).toFloat() * outerR * 0.66f
+
+            linePaint.strokeWidth = if (i % 3 == 0) 6.5f else 3.2f
+            linePaint.color = if (i % 4 == 0) {
+                Color.argb((intensity * 155).toInt(), 180, 232, 255)
+            } else {
+                Color.argb((intensity * 145).toInt(), 255, 255, 255)
             }
             canvas.drawLine(x1, y1, x2, y2, linePaint)
         }

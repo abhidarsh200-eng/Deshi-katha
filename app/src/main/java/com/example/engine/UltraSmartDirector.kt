@@ -1192,7 +1192,7 @@ class UltraSmartDirector(
             "point", "angry" -> CharacterAction.POINT
             "walk" -> CharacterAction.WALK
             "run" -> CharacterAction.RUN
-            "explain" -> CharacterAction.IDLE
+            "explain" -> CharacterAction.EXPLAIN
             else -> CharacterAction.IDLE
         }
 
@@ -1200,24 +1200,22 @@ class UltraSmartDirector(
             CharacterAction.POINT -> "point"
             CharacterAction.WALK -> "walk"
             CharacterAction.RUN -> "run"
-            CharacterAction.WAVE -> "explain"
+            CharacterAction.EXPLAIN, CharacterAction.WAVE -> "explain"
             CharacterAction.SIT, CharacterAction.IDLE -> "idle"
         }
 
-        fun toCameraCue(cam: String): CameraCue = when (cam.lowercase()) {
-            "wide_2shot" -> CameraCue.WIDE_TWO_SHOT
-            "medium_closeup_speaker" -> CameraCue.ZOOM_SPEAKER
-            "reaction_closeup_listener" -> CameraCue.REACTION_CUT_TO
-            "deadpan_zoom_in" -> CameraCue.DEADPAN_ZOOM_IN
-            "comic_shake" -> CameraCue.COMIC_SHAKE
-            "awkward_freeze_bw" -> CameraCue.AWKWARD_FREEZE_BW
-            "whip_pan_reaction" -> CameraCue.WHIP_PAN_REACTION
-            else -> CameraCue.WIDE_TWO_SHOT
-        }
+        fun toCameraCue(cam: String): CameraCue = CameraCue.fromString(cam)
 
         fun toDirectorCam(cue: CameraCue): String = when (cue) {
             CameraCue.WIDE, CameraCue.WIDE_TWO_SHOT, CameraCue.PAN,
             CameraCue.RAIN_STORM_OVERLAY, CameraCue.NIGHT_FIREFLIES_FX, CameraCue.SPEED_LINES_RUN -> "wide_2shot"
+            CameraCue.DRONE_ESTABLISHING -> "drone_establishing"
+            CameraCue.STEADICAM_ORBIT -> "steadicam_orbit"
+            CameraCue.OTS_LEFT -> "ots_left"
+            CameraCue.OTS_RIGHT -> "ots_right"
+            CameraCue.FACE_ZOOM -> "face_zoom"
+            CameraCue.DEADPAN_STARE -> "deadpan_stare"
+            CameraCue.LOW_ANGLE_DRAMA -> "low_angle_drama"
             CameraCue.ZOOM_SPEAKER, CameraCue.ZOOM_LEFT_SPEAKER, CameraCue.ZOOM_RIGHT_SPEAKER -> "medium_closeup_speaker"
             CameraCue.REACTION_CUT_TO -> "reaction_closeup_listener"
             CameraCue.DEADPAN_ZOOM_IN -> "deadpan_zoom_in"

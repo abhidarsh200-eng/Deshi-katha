@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DataObject
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -44,8 +48,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +77,7 @@ import com.example.ui.theme.TerracottaSecondary
 import com.example.viewmodel.InputMode
 import com.example.viewmodel.StudioUiState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProductionPackPanel(
     state: StudioUiState,
@@ -87,8 +96,13 @@ fun ProductionPackPanel(
     onToggleAuditSuggestion: (String) -> Unit,
     onApplySelectedSuggestions: () -> Unit,
     onResetToOriginalJson: () -> Unit,
+    onClearProjectNewEpisode: () -> Unit,
+    onLoadLatestEpisodeFromDrive: () -> Unit = {},
+    onUpdateDriveClientIdAndSync: (String) -> Unit = {},
+    onUpdateDriveSyncWebhookUrl: (String) -> Unit = onUpdateDriveClientIdAndSync,
     modifier: Modifier = Modifier
 ) {
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
     val jsonStats = remember(state.productionDirectorJsonText) {
         ProductionPackParser.inspectDirectorJson(state.productionDirectorJsonText)
     }
@@ -100,6 +114,10 @@ fun ProductionPackPanel(
     val hasValidJson = jsonStats.isValid
     val hasRawJson = state.productionDirectorJsonText.isNotBlank()
     val hasScript = state.fullBuildScript.isNotBlank()
+    val hasAnySavedProjectContent = hasVoiceover || hasRawJson || hasScript ||
+        state.youtubeEpisodeMainTitle.isNotBlank() ||
+        state.introConfig.titleCardMainTitle.isNotBlank() ||
+        state.isProjectRestored
     val isBusy = state.isExtractingAudio || state.isBuildingVoiceScriptSync || state.isAutoDesigningAssets
 
     val accentBrush = remember {
@@ -208,6 +226,94 @@ fun ProductionPackPanel(
                     .padding(start = 12.dp, end = 12.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Auto-Save / Project Restored Status & Clear Project / New Episode Controls
+                if (state.isProjectRestored || hasAnySavedProjectContent) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (state.isProjectRestored) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF0E3829),
+                                border = BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.75f)),
+                                modifier = Modifier
+                                    .align(Alignment.CenterVertically)
+                                    .testTag("project_restored_badge")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Project Restored",
+                                        tint = Color(0xFF4ADE80),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Project Restored",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF4ADE80),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Auto-Saved to Device",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PeacockTeal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
+                        }
+
+                        if (hasAnySavedProjectContent) {
+                            OutlinedButton(
+                                onClick = { showClearConfirmDialog = true },
+                                enabled = !isBusy && !state.exportState.isExporting && !state.isDirectUploadingToYouTube,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, TerracottaSecondary.copy(alpha = 0.75f)),
+                                modifier = Modifier
+                                    .align(Alignment.CenterVertically)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clear_project_new_episode_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteSweep,
+                                    contentDescription = null,
+                                    tint = TerracottaSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "Clear Project / New Episode",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TerracottaSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+                // =========================================================================
+                // GOOGLE DRIVE 1-TAP DAILY SYNC (`Deshi Katha Daily` Folder via Make.com Webhook)
+                // =========================================================================
+                DriveDailySyncCard(
+                    state = state,
+                    isBusy = isBusy,
+                    onLoadLatestEpisodeFromDrive = onLoadLatestEpisodeFromDrive,
+                    onUpdateDriveSyncWebhookUrl = onUpdateDriveSyncWebhookUrl
+                )
+
                 // =========================================================================
                 // SLOT 1 (REQUIRED): Upload Voiceover MP4/MP3/WAV
                 // =========================================================================
@@ -663,6 +769,218 @@ fun ProductionPackPanel(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+        }
+    }
+
+    if (showClearConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmDialog = false },
+            containerColor = StudioSurface,
+            title = {
+                Text(
+                    text = "Clear Project / New Episode?",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Text(
+                    text = "This clears the current uploaded voiceover, Director JSON, script, and Title Card from your active project storage so you can start a fresh episode. Your saved Make.com, Cloudinary, and Deshi Katha YouTube templates will remain safely connected.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirmDialog = false
+                        onClearProjectNewEpisode()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TerracottaSecondary,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_clear_project_button")
+                ) {
+                    Text("Clear & Start New")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showClearConfirmDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_clear_project_button")
+                ) {
+                    Text("Cancel", color = PeacockTeal)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DriveDailySyncCard(
+    state: StudioUiState,
+    isBusy: Boolean,
+    onLoadLatestEpisodeFromDrive: () -> Unit,
+    onUpdateDriveSyncWebhookUrl: (String) -> Unit
+) {
+    val isWebhookReady = state.driveSyncWebhookUrl.trim().startsWith("https://", ignoreCase = true) ||
+        state.driveSyncWebhookUrl.trim().startsWith("http://", ignoreCase = true)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF0A2029),
+        border = BorderStroke(
+            width = 1.dp,
+            color = when {
+                !state.driveSyncStatusChipText.isNullOrBlank() -> Color(0xFF22C55E).copy(alpha = 0.75f)
+                state.isSyncingFromDrive -> PeacockTeal
+                isWebhookReady -> PeacockTeal.copy(alpha = 0.72f)
+                else -> PeacockTeal.copy(alpha = 0.55f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("drive_daily_sync_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Google Drive Folder: Deshi Katha Daily",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = PeacockTeal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (isWebhookReady) Color(0xFF0E3829) else PeacockTeal.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = if (isWebhookReady) "ZERO-LOGIN READY" else "ZERO-LOGIN WEBHOOK",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isWebhookReady) Color(0xFF4ADE80) else PeacockTeal,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = state.driveSyncWebhookUrl,
+                onValueChange = onUpdateDriveSyncWebhookUrl,
+                label = { Text("Drive Sync Webhook URL") },
+                placeholder = { Text("https://hook.eu1.make.com/... (Deshi Katha Fetch Episode)") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = PeacockTeal,
+                    unfocusedBorderColor = StudioOutline,
+                    focusedContainerColor = StudioSurface,
+                    unfocusedContainerColor = StudioSurface
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("drive_sync_webhook_url_input")
+            )
+
+            Button(
+                onClick = onLoadLatestEpisodeFromDrive,
+                enabled = !isBusy && !state.isSyncingFromDrive && !state.exportState.isExporting,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PeacockTeal,
+                    contentColor = Color(0xFF00201D)
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("drive_sync_latest_episode_button")
+            ) {
+                if (state.isSyncingFromDrive) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color(0xFF00201D)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = state.driveSyncProgressText ?: "Syncing from Drive...",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        text = "📥 Load Latest Episode (Drive)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (!state.driveSyncStatusChipText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF0E3829),
+                    border = BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.8f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("drive_sync_status_chip")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = state.driveSyncStatusChipText,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF4ADE80)
+                        )
+                        if (!state.driveSyncedFilesSummary.isNullOrBlank()) {
+                            Text(
+                                text = state.driveSyncedFilesSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!state.driveSyncError.isNullOrBlank()) {
+                Text(
+                    text = state.driveSyncError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TerracottaSecondary,
+                    modifier = Modifier.testTag("drive_sync_error_text")
+                )
             }
         }
     }

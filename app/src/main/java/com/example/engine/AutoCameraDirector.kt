@@ -36,6 +36,15 @@ object AutoCameraDirector {
         val resolvedSpeakerId: String?
     )
 
+    const val PUNCHLINE_REACTION_CUT_SEC = 0.90f
+
+    val PUNCHLINE_REACTION_SFX: Set<String> = setOf(
+        "rimshot_badumtss",
+        "record_scratch",
+        "dramatic_thud",
+        "wah_wah_sad"
+    )
+
     data class ShotPlan(
         val targetXNorm: Float,
         val targetYNorm: Float,
@@ -43,10 +52,13 @@ object AutoCameraDirector {
         val targetTiltDeg: Float,
         val easeDurationSec: Float,
         val isMidLineReactionCut: Boolean = false,
+        val isPunchlineReactionCut: Boolean = false,
         val reactionTargetId: String? = null,
         val isExplicitBwWindowActive: Boolean = false,
         val bwFreezeElapsedSec: Float = 0f,
         val bwFreezeTimestampSec: Float? = null,
+        val isShockedSpeedLinesActive: Boolean = false,
+        val shockedSpeedLinesElapsedSec: Float = 0f,
         val shotType: ShotType = ShotType.ACTIVE_SPEAKER
     )
 
@@ -60,11 +72,17 @@ object AutoCameraDirector {
         EXPLICIT_BW_FREEZE
     }
 
-    private val livingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val livingStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+    private class LivingPaintState {
+        val livingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val livingStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
     }
+
+    private val livingState = ThreadLocal.withInitial { LivingPaintState() }
+    private val livingPaint: Paint get() = livingState.get()!!.livingPaint
+    private val livingStrokePaint: Paint get() = livingState.get()!!.livingStrokePaint
 
     /**
      * Single source of truth for speaker & listener matching on screen.
@@ -89,26 +107,31 @@ object AutoCameraDirector {
         }
 
         val rawSpeakerId = activeLine.speakerId.trim()
-        val canonicalSpeakerId = EdgeTtsTimelineBridge.resolveCharacterIdFromSpeakerName(rawSpeakerId, customRigs)
 
-        // 1. Exact ID match against charactersPresent
+        // 1. Exact ID match against charactersPresent (fast path)
         val matchedSpeaker = scene.charactersPresent.firstOrNull {
             it.characterId.equals(rawSpeakerId, ignoreCase = true)
-        } ?: scene.charactersPresent.firstOrNull {
-            // 2. Canonical alias match (e.g., "Pradhan Ji" -> "pradhan_ji", "Manju Devi" -> "manju_devi")
-            it.characterId.equals(canonicalSpeakerId, ignoreCase = true) ||
-                EdgeTtsTimelineBridge.resolveCharacterIdFromSpeakerName(it.characterId, customRigs)
-                    .equals(canonicalSpeakerId, ignoreCase = true)
+        } ?: run {
+            val canonicalSpeakerId = EdgeTtsTimelineBridge.resolveCharacterIdFromSpeakerName(rawSpeakerId, customRigs)
+            scene.charactersPresent.firstOrNull {
+                // 2. Canonical alias match (e.g., "Pradhan Ji" -> "pradhan_ji", "Manju Devi" -> "manju_devi")
+                it.characterId.equals(canonicalSpeakerId, ignoreCase = true) ||
+                    EdgeTtsTimelineBridge.resolveCharacterIdFromSpeakerName(it.characterId, customRigs)
+                        .equals(canonicalSpeakerId, ignoreCase = true)
+            }
         } ?: leftPlacement
 
         // Listener is ALWAYS a distinct character from the matched speaker
         val explicitListener = activeLine.reactionTargetId?.trim()?.takeIf { it.isNotBlank() }?.let { targetId ->
-            val canonicalTarget = EdgeTtsTimelineBridge.resolveCharacterIdFromSpeakerName(targetId, customRigs)
             scene.charactersPresent.firstOrNull {
-                !it.characterId.equals(matchedSpeaker?.characterId, ignoreCase = true) && (
-                    it.characterId.equals(targetId, ignoreCase = true) ||
+                !it.characterId.equals(matchedSpeaker?.characterId, ignoreCase = true) &&
+                    it.characterId.equals(targetId, ignoreCase = true)
+            } ?: run {
+                val canonicalTarget = EdgeTtsTimelineBridge.resolveCharacterIdFromSpeakerName(targetId, customRigs)
+                scene.charactersPresent.firstOrNull {
+                    !it.characterId.equals(matchedSpeaker?.characterId, ignoreCase = true) &&
                         it.characterId.equals(canonicalTarget, ignoreCase = true)
-                    )
+                }
             }
         }
         val matchedListener = explicitListener
@@ -121,7 +144,7 @@ object AutoCameraDirector {
         return ResolvedCastFocus(
             speakerPlacement = matchedSpeaker,
             listenerPlacement = matchedListener,
-            resolvedSpeakerId = matchedSpeaker?.characterId ?: canonicalSpeakerId
+            resolvedSpeakerId = matchedSpeaker?.characterId ?: rawSpeakerId
         )
     }
 
@@ -173,26 +196,61 @@ object AutoCameraDirector {
         // Subtle organic breathing motion so frame feels cinematic, never robotic
         val microTilt = sin(timeSec * 0.68f) * 0.22f
 
-        // 1. STRICT B&W FREEZE GUARD:
-        //    NEVER triggers automatically! ONLY activates when line explicitly has `[cam: awkward_freeze_bw]`,
-        //    strictly capped to the final 1.5 seconds of that line, and auto-resets to full color immediately after.
-        if (activeLine.cameraCue == CameraCue.AWKWARD_FREEZE_BW && activeLine.explicitBwFreeze) {
-            val bwWindowDur = minOf(1.5f, lineDur)
+        val sfxLower = activeLine.sfxId.orEmpty().trim().lowercase()
+        val isShockedSpeedLines = (activeLine.emotion == Emotion.SHOCKED || sfxLower == "record_scratch") &&
+            elapsedInLine in 0f..0.8f
+        fun ShotPlan.withReactionOverlay(): ShotPlan = if (isShockedSpeedLines) {
+            copy(
+                isShockedSpeedLinesActive = true,
+                shockedSpeedLinesElapsedSec = elapsedInLine
+            )
+        } else {
+            this
+        }
+
+        // 1. CRISP 0.8s B&W FREEZE PUNCHLINE:
+        //    Activates strictly on `awkward_freeze_bw` for a crisp 0.8s dramatic freeze + slow zoom,
+        //    then automatically restores full color.
+        if (activeLine.cameraCue == CameraCue.AWKWARD_FREEZE_BW) {
+            val bwWindowDur = minOf(0.8f, lineDur)
             val bwStart = (lineEnd - bwWindowDur).coerceAtLeast(lineStart)
-            if (timeSec >= bwStart && timeSec < lineEnd && (timeSec - bwStart) <= 1.5f) {
-                val bwElapsed = (timeSec - bwStart).coerceIn(0f, 1.5f)
-                val bwT = easeInOutCubic((bwElapsed / 0.45f).coerceIn(0f, 1f))
+            if (timeSec >= bwStart && timeSec <= lineEnd && (timeSec - bwStart) <= 0.82f) {
+                val bwElapsed = (timeSec - bwStart).coerceIn(0f, 0.8f)
+                val bwT = easeInOutCubic((bwElapsed / 0.8f).coerceIn(0f, 1f))
                 return ShotPlan(
                     targetXNorm = speakerX,
                     targetYNorm = 0.46f,
                     targetZoom = lerp(1.24f, 1.38f, bwT),
-                    targetTiltDeg = -1.8f * bwT,
-                    easeDurationSec = 0.28f,
+                    targetTiltDeg = -1.6f * bwT,
+                    easeDurationSec = 0.24f,
                     isExplicitBwWindowActive = true,
                     bwFreezeElapsedSec = bwElapsed,
                     bwFreezeTimestampSec = bwStart,
                     shotType = ShotType.EXPLICIT_BW_FREEZE
-                )
+                ).withReactionOverlay()
+            }
+        }
+
+        // 1b. PRO COMEDY 0.9s PUNCHLINE REACTION CUT (The Office / Panchayat Style):
+        //     On punchline SFX cues (`rimshot_badumtss`, `record_scratch`, `dramatic_thud`, `wah_wah_sad`),
+        //     deterministically cut during the final 0.90s to a crisp tight reaction close-up on the
+        //     silent listener's face before transitioning to the next cue.
+        if (hasDistinctListener && sfxLower in PUNCHLINE_REACTION_SFX && lineDur >= 1.15f) {
+            val punchCutDur = minOf(PUNCHLINE_REACTION_CUT_SEC, lineDur * 0.45f)
+            val punchCutStart = (lineEnd - punchCutDur).coerceAtLeast(lineStart + 0.25f)
+            if (timeSec >= punchCutStart && timeSec <= lineEnd) {
+                val cutT = ((timeSec - punchCutStart) / punchCutDur.coerceAtLeast(0.2f)).coerceIn(0f, 1f)
+                return ShotPlan(
+                    targetXNorm = listenerX,
+                    targetYNorm = 0.45f,
+                    targetZoom = lerp(1.33f, 1.37f, easeInOutCubic(cutT)),
+                    targetTiltDeg = 0f,
+                    easeDurationSec = 0.14f,
+                    isMidLineReactionCut = true,
+                    isPunchlineReactionCut = true,
+                    reactionTargetId = listenerPlacement?.characterId,
+                    shotType = ShotType.MID_LINE_REACTION_CUT
+                ).withReactionOverlay()
             }
         }
 
@@ -206,7 +264,7 @@ object AutoCameraDirector {
                     targetTiltDeg = microTilt,
                     easeDurationSec = 0.24f,
                     shotType = ShotType.EXPLICIT_DIRECTOR_CUE
-                )
+                ).withReactionOverlay()
             }
             CameraCue.WHIP_PAN_REACTION -> {
                 return ShotPlan(
@@ -218,18 +276,22 @@ object AutoCameraDirector {
                     isMidLineReactionCut = hasDistinctListener,
                     reactionTargetId = if (hasDistinctListener) listenerPlacement?.characterId else null,
                     shotType = ShotType.EXPLICIT_DIRECTOR_CUE
-                )
+                ).withReactionOverlay()
             }
             CameraCue.DEADPAN_ZOOM_IN -> {
-                val pushZoom = lerp(1.20f, 1.36f, easeInOutCubic(lineProgress))
+                val pushZoom = lerp(1.20f, 1.38f, easeInOutCubic(lineProgress))
+                val deadpanBwActive = elapsedInLine in 0f..0.8f
                 return ShotPlan(
                     targetXNorm = speakerX,
                     targetYNorm = 0.46f,
                     targetZoom = pushZoom,
                     targetTiltDeg = microTilt * 0.35f,
-                    easeDurationSec = 0.52f,
+                    easeDurationSec = 0.48f,
+                    isExplicitBwWindowActive = deadpanBwActive,
+                    bwFreezeElapsedSec = if (deadpanBwActive) elapsedInLine else 0f,
+                    bwFreezeTimestampSec = null, // Keep deadpan blinking & slow-zoom live during punchline
                     shotType = ShotType.EXPLICIT_DIRECTOR_CUE
-                )
+                ).withReactionOverlay()
             }
             CameraCue.REACTION_CUT_TO -> {
                 return ShotPlan(
@@ -241,7 +303,7 @@ object AutoCameraDirector {
                     isMidLineReactionCut = hasDistinctListener,
                     reactionTargetId = if (hasDistinctListener) listenerPlacement?.characterId else null,
                     shotType = ShotType.EXPLICIT_DIRECTOR_CUE
-                )
+                ).withReactionOverlay()
             }
             CameraCue.SPEED_LINES_RUN -> {
                 return ShotPlan(
@@ -251,7 +313,7 @@ object AutoCameraDirector {
                     targetTiltDeg = -0.7f,
                     easeDurationSec = 0.28f,
                     shotType = ShotType.EXPLICIT_DIRECTOR_CUE
-                )
+                ).withReactionOverlay()
             }
             CameraCue.RAIN_STORM_OVERLAY, CameraCue.NIGHT_FIREFLIES_FX -> {
                 if (elapsedInScene <= 4.0f) {
@@ -262,8 +324,74 @@ object AutoCameraDirector {
                         targetTiltDeg = microTilt * 0.5f,
                         easeDurationSec = 0.65f,
                         shotType = ShotType.ESTABLISHING_WIDE
-                    )
+                    ).withReactionOverlay()
                 }
+            }
+            CameraCue.DRONE_ESTABLISHING -> {
+                if (activeLine.explicitCameraCue) {
+                    return ShotPlan(
+                        targetXNorm = 0.50f,
+                        targetYNorm = 0.50f,
+                        targetZoom = lerp(1.00f, 1.04f, easeInOutCubic(lineProgress)),
+                        targetTiltDeg = microTilt * 0.35f,
+                        easeDurationSec = 0.55f,
+                        shotType = ShotType.ESTABLISHING_WIDE
+                    ).withReactionOverlay()
+                }
+            }
+            CameraCue.STEADICAM_ORBIT -> {
+                if (activeLine.explicitCameraCue) {
+                    return ShotPlan(
+                        targetXNorm = 0.50f,
+                        targetYNorm = 0.50f,
+                        targetZoom = lerp(1.04f, 1.08f, easeInOutCubic(lineProgress)),
+                        targetTiltDeg = microTilt * 0.45f,
+                        easeDurationSec = 0.48f,
+                        shotType = ShotType.EXPLICIT_DIRECTOR_CUE
+                    ).withReactionOverlay()
+                }
+            }
+            CameraCue.OTS_LEFT, CameraCue.OTS_RIGHT -> {
+                if (activeLine.explicitCameraCue) {
+                    return ShotPlan(
+                        targetXNorm = speakerX,
+                        targetYNorm = 0.48f,
+                        targetZoom = lerp(1.20f, 1.25f, easeInOutCubic(lineProgress)),
+                        targetTiltDeg = microTilt * 0.5f,
+                        easeDurationSec = 0.32f,
+                        shotType = ShotType.EXPLICIT_DIRECTOR_CUE
+                    ).withReactionOverlay()
+                }
+            }
+            CameraCue.FACE_ZOOM -> {
+                return ShotPlan(
+                    targetXNorm = speakerX,
+                    targetYNorm = 0.45f,
+                    targetZoom = lerp(1.30f, 1.38f, easeInOutCubic(lineProgress)),
+                    targetTiltDeg = microTilt * 0.25f,
+                    easeDurationSec = 0.28f,
+                    shotType = ShotType.EXPLICIT_DIRECTOR_CUE
+                ).withReactionOverlay()
+            }
+            CameraCue.DEADPAN_STARE -> {
+                return ShotPlan(
+                    targetXNorm = speakerX,
+                    targetYNorm = 0.46f,
+                    targetZoom = lerp(1.24f, 1.32f, easeInOutCubic(lineProgress)),
+                    targetTiltDeg = 0f,
+                    easeDurationSec = 0.32f,
+                    shotType = ShotType.EXPLICIT_DIRECTOR_CUE
+                ).withReactionOverlay()
+            }
+            CameraCue.LOW_ANGLE_DRAMA -> {
+                return ShotPlan(
+                    targetXNorm = speakerX,
+                    targetYNorm = 0.47f,
+                    targetZoom = lerp(1.22f, 1.30f, easeInOutCubic(lineProgress)),
+                    targetTiltDeg = -0.6f + microTilt * 0.4f,
+                    easeDurationSec = 0.34f,
+                    shotType = ShotType.EXPLICIT_DIRECTOR_CUE
+                ).withReactionOverlay()
             }
             CameraCue.WIDE_TWO_SHOT, CameraCue.WIDE -> {
                 if (activeLine.explicitCameraCue) {
@@ -274,7 +402,7 @@ object AutoCameraDirector {
                         targetTiltDeg = microTilt * 0.35f,
                         easeDurationSec = 0.45f,
                         shotType = ShotType.ESTABLISHING_WIDE
-                    )
+                    ).withReactionOverlay()
                 }
             }
             CameraCue.ZOOM_SPEAKER, CameraCue.ZOOM_LEFT_SPEAKER, CameraCue.ZOOM_RIGHT_SPEAKER -> {
@@ -286,7 +414,7 @@ object AutoCameraDirector {
                         targetTiltDeg = microTilt,
                         easeDurationSec = 0.38f,
                         shotType = ShotType.ACTIVE_SPEAKER
-                    )
+                    ).withReactionOverlay()
                 }
             }
             else -> Unit
@@ -303,7 +431,7 @@ object AutoCameraDirector {
                 targetTiltDeg = microTilt * 0.4f,
                 easeDurationSec = 0.65f,
                 shotType = ShotType.ESTABLISHING_WIDE
-            )
+            ).withReactionOverlay()
         }
 
         // 4. PUNCHLINE / SARCASTIC REPLY REACTION CUT (1.30x tight close-up on listener's deadpan reaction):
@@ -332,7 +460,7 @@ object AutoCameraDirector {
                         isMidLineReactionCut = true,
                         reactionTargetId = listenerPlacement?.characterId,
                         shotType = ShotType.MID_LINE_REACTION_CUT
-                    )
+                    ).withReactionOverlay()
                 }
             } else if (lineDur > 5.0f) {
                 val reactionCenter = lineStart + lineDur * 0.65f
@@ -349,7 +477,7 @@ object AutoCameraDirector {
                         isMidLineReactionCut = true,
                         reactionTargetId = listenerPlacement?.characterId,
                         shotType = ShotType.MID_LINE_REACTION_CUT
-                    )
+                    ).withReactionOverlay()
                 }
             }
         }
@@ -364,7 +492,7 @@ object AutoCameraDirector {
                 targetTiltDeg = microTilt * 0.4f,
                 easeDurationSec = 0.55f,
                 shotType = ShotType.FAST_BANTER_TWO_SHOT
-            )
+            ).withReactionOverlay()
         }
 
         // 6. NORMAL DIALOGUE (Default Cinematic Framing):
@@ -378,14 +506,14 @@ object AutoCameraDirector {
             targetTiltDeg = microTilt,
             easeDurationSec = 0.42f,
             shotType = ShotType.ACTIVE_SPEAKER
-        )
+        ).withReactionOverlay()
     }
 
     /**
      * Renders subtle "Living Frame" ambient micro-motion so every frame feels alive:
-     *  - Indoor sets (`panchayat_bhawan`, `police_thana`): rotating vintage ceiling fan at top-center.
-     *  - Outdoor village sets: gentle swaying green peepal/neem leaves at top frame edges.
+     *  - Outdoor village sets (including Gram Panchayat Bhawan): gentle swaying peepal/neem leaves at frame edges.
      *  - All scenes: subtle sunlit floating dust motes drifting softly through the air.
+     *  - Strictly ZERO floating ceiling fans outdoors!
      */
     fun drawLivingFrameAtmosphere(
         canvas: Canvas,
@@ -393,16 +521,8 @@ object AutoCameraDirector {
         lighting: LightingMode,
         timeSec: Float
     ) {
-        val bg = backgroundId.lowercase()
-        val isIndoor = bg == "panchayat_bhawan" ||
-            bg == "police_thana" ||
-            bg == "school_classroom" ||
-            bg == "primary_health_center" ||
-            bg == "atm_cabin"
-
-        if (isIndoor) {
-            drawRotatingCeilingFan(canvas, cx = 960f, cy = 84f, timeSec = timeSec)
-        } else {
+        val isIndoor = CinemaDroneDirector.isIndoorZone(backgroundId)
+        if (!isIndoor) {
             drawSwayingForegroundLeaves(canvas, lighting, timeSec)
         }
 
@@ -423,37 +543,6 @@ object AutoCameraDirector {
             livingPaint.color = Color.argb(alpha, moteRgb.first, moteRgb.second, moteRgb.third)
             canvas.drawCircle(baseX + dx, baseY + dy, radius, livingPaint)
         }
-    }
-
-    private fun drawRotatingCeilingFan(canvas: Canvas, cx: Float, cy: Float, timeSec: Float) {
-        livingStrokePaint.color = Color.parseColor("#334155")
-        livingStrokePaint.strokeWidth = 7f
-        canvas.drawLine(cx, 0f, cx, cy, livingStrokePaint)
-
-        val baseAngle = timeSec * 5.8f
-        livingPaint.style = Paint.Style.FILL
-        for (b in 0 until 3) {
-            val theta = baseAngle + b * (2.0 * PI / 3.0)
-            val bx = cos(theta).toFloat() * 145f
-            val by = sin(theta).toFloat() * 24f
-            livingPaint.color = Color.argb(210, 120, 82, 52)
-            canvas.save()
-            canvas.translate(cx, cy)
-            val bladePath = Path().apply {
-                moveTo(0f, -6f)
-                lineTo(bx, by - 9f)
-                lineTo(bx * 1.04f, by + 9f)
-                lineTo(0f, 6f)
-                close()
-            }
-            canvas.drawPath(bladePath, livingPaint)
-            canvas.restore()
-        }
-
-        livingPaint.color = Color.parseColor("#5C3D2E")
-        canvas.drawOval(RectF(cx - 34f, cy - 14f, cx + 34f, cy + 16f), livingPaint)
-        livingPaint.color = Color.parseColor("#D4A373")
-        canvas.drawOval(RectF(cx - 18f, cy - 6f, cx + 18f, cy + 7f), livingPaint)
     }
 
     private fun drawSwayingForegroundLeaves(canvas: Canvas, lighting: LightingMode, timeSec: Float) {

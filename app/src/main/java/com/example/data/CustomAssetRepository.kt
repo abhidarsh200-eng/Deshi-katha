@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import com.example.engine.CustomSvgRasterizer
+import com.example.engine.VectorBlueprintEngine
 import com.example.model.CustomAssetMotionPreset
 import com.example.model.CustomStageAsset
 import org.json.JSONArray
@@ -33,12 +34,23 @@ class CustomAssetRepository(private val context: Context) {
 
     companion object {
         private val bitmapCache = ConcurrentHashMap<String, Bitmap>()
+        private val blueprintCache = ConcurrentHashMap<String, VectorBlueprintEngine.VectorBlueprint>()
         private val assetIndex = ConcurrentHashMap<String, CustomStageAsset>()
 
         fun getCachedBitmap(assetId: String): Bitmap? {
             val key = normalizeAssetId(assetId)
             return bitmapCache[key] ?: assetIndex[key]?.let { loadBitmapFromDisk(it) }?.also {
                 bitmapCache[key] = it
+            }
+        }
+
+        fun getCachedBlueprint(assetId: String): VectorBlueprintEngine.VectorBlueprint? {
+            val key = normalizeAssetId(assetId)
+            return blueprintCache[key] ?: assetIndex[key]?.takeIf { it.isBlueprint }?.let { asset ->
+                val raw = runCatching { File(asset.localFilePath).takeIf { it.exists() }?.readText(Charsets.UTF_8) }.getOrNull()
+                raw?.let { VectorBlueprintEngine.parseAndValidateBlueprint(it) }?.also {
+                    blueprintCache[key] = it
+                }
             }
         }
 
@@ -56,12 +68,22 @@ class CustomAssetRepository(private val context: Context) {
         private fun loadBitmapFromDisk(asset: CustomStageAsset): Bitmap? {
             val file = File(asset.localFilePath)
             if (!file.exists()) return null
-            return if (asset.isSvg) {
-                val svgText = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return null
-                val targetPx = if (asset.assetCategoryTag == "bg") 768 else 512
-                CustomSvgRasterizer.rasterizeSvgToBitmap(svgText, targetSizePx = targetPx)
-            } else {
-                decodeDownsampledBitmap(file.readBytes(), maxDim = 640)
+            return when {
+                asset.isBlueprint -> {
+                    val bpRaw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return null
+                    val bp = VectorBlueprintEngine.parseAndValidateBlueprint(bpRaw) ?: return null
+                    blueprintCache[asset.assetId] = bp
+                    val targetPx = if (asset.assetCategoryTag == "bg") 768 else 512
+                    VectorBlueprintEngine.rasterizeBlueprintToBitmap(bp, targetSizePx = targetPx)
+                }
+                asset.isSvg -> {
+                    val svgText = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return null
+                    val targetPx = if (asset.assetCategoryTag == "bg") 768 else 512
+                    CustomSvgRasterizer.rasterizeSvgToBitmap(svgText, targetSizePx = targetPx)
+                }
+                else -> {
+                    decodeDownsampledBitmap(file.readBytes(), maxDim = 640)
+                }
             }
         }
 
@@ -97,12 +119,14 @@ class CustomAssetRepository(private val context: Context) {
                     val assetId = normalizeAssetId(obj.optString("assetId"))
                     val localPath = obj.optString("localFilePath")
                     if (assetId.isBlank() || localPath.isBlank() || !File(localPath).exists()) continue
+                    val isBp = obj.optBoolean("isBlueprint", false) || localPath.endsWith(".blueprint.json", true)
                     val asset = CustomStageAsset(
                         assetId = assetId,
                         displayName = obj.optString("displayName").ifBlank { assetId },
                         fileName = obj.optString("fileName").ifBlank { "$assetId.png" },
                         localFilePath = localPath,
                         isSvg = obj.optBoolean("isSvg", false),
+                        isBlueprint = isBp,
                         motionPreset = CustomAssetMotionPreset.fromString(obj.optString("motionPreset")),
                         widthPx = obj.optInt("widthPx", 256),
                         heightPx = obj.optInt("heightPx", 256),
@@ -119,7 +143,7 @@ class CustomAssetRepository(private val context: Context) {
             }
         }
 
-        // 2. Restore any learned SVG entries mirrored in SharedPreferences("GramToon_LearnedAssets")
+        // 2. Restore any learned SVG or Blueprint entries mirrored in SharedPreferences("GramToon_LearnedAssets")
         val learnedRaw = learnedPrefs.getString(LEARNED_ASSETS_KEY, null)
         if (!learnedRaw.isNullOrBlank()) {
             runCatching {
@@ -128,10 +152,37 @@ class CustomAssetRepository(private val context: Context) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val assetId = normalizeAssetId(obj.optString("assetId"))
                     if (assetId.isBlank() || loadedById.containsKey(assetId)) continue
-                    val svgXml = obj.optString("svgXml")
-                    if (svgXml.isBlank()) continue
                     val catTag = obj.optString("assetCategoryTag").ifBlank { "stage_object" }
                     val targetPx = if (catTag == "bg") 768 else 512
+                    val blueprintJson = obj.optString("blueprintJson")
+                    if (blueprintJson.isNotBlank()) {
+                        val bp = VectorBlueprintEngine.parseAndValidateBlueprint(blueprintJson) ?: continue
+                        val bmp = VectorBlueprintEngine.rasterizeBlueprintToBitmap(bp, targetSizePx = targetPx) ?: continue
+                        val outFile = File(assetsDir, "asset_${assetId}.blueprint.json")
+                        outFile.writeText(bp.rawJson, Charsets.UTF_8)
+                        val asset = CustomStageAsset(
+                            assetId = assetId,
+                            displayName = obj.optString("displayName").ifBlank { assetId },
+                            fileName = obj.optString("fileName").ifBlank { "$assetId.blueprint.json" },
+                            localFilePath = outFile.absolutePath,
+                            isSvg = false,
+                            isBlueprint = true,
+                            motionPreset = CustomAssetMotionPreset.fromString(obj.optString("motionPreset")),
+                            widthPx = bmp.width,
+                            heightPx = bmp.height,
+                            isLearnedAsset = true,
+                            assetCategoryTag = catTag,
+                            sourceLabel = obj.optString("sourceLabel").ifBlank { "AI Built" }
+                        )
+                        loadedById[assetId] = asset
+                        assetIndex[assetId] = asset
+                        blueprintCache[assetId] = bp
+                        bitmapCache[assetId] = bmp
+                        continue
+                    }
+
+                    val svgXml = obj.optString("svgXml")
+                    if (svgXml.isBlank()) continue
                     val bmp = CustomSvgRasterizer.rasterizeSvgToBitmap(svgXml, targetSizePx = targetPx) ?: continue
                     val outFile = File(assetsDir, "asset_${assetId}.svg")
                     outFile.writeText(svgXml, Charsets.UTF_8)
@@ -141,6 +192,7 @@ class CustomAssetRepository(private val context: Context) {
                         fileName = obj.optString("fileName").ifBlank { "$assetId.svg" },
                         localFilePath = outFile.absolutePath,
                         isSvg = true,
+                        isBlueprint = false,
                         motionPreset = CustomAssetMotionPreset.fromString(obj.optString("motionPreset")),
                         widthPx = bmp.width,
                         heightPx = bmp.height,
@@ -164,7 +216,8 @@ class CustomAssetRepository(private val context: Context) {
         uri: Uri,
         fileName: String,
         requestedAssetId: String,
-        motionPreset: CustomAssetMotionPreset
+        motionPreset: CustomAssetMotionPreset,
+        requestedCategoryTag: String = "stage_object"
     ): CustomStageAsset {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: throw IllegalArgumentException("Could not read selected file: $fileName")
@@ -174,16 +227,20 @@ class CustomAssetRepository(private val context: Context) {
         val cleanId = normalizeAssetId(requestedAssetId.ifBlank { fileName.substringBeforeLast('.') })
             .ifBlank { "custom_asset_${System.currentTimeMillis()}" }
 
+        val cleanCategoryTag = requestedCategoryTag.trim().lowercase().ifBlank { "stage_object" }
         val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
         val isSvg = fileName.endsWith(".svg", ignoreCase = true) ||
             mime.contains("svg") ||
             bytes.take(400).toByteArray().toString(Charsets.UTF_8).contains("<svg", ignoreCase = true)
 
         val decodedBitmap = if (isSvg) {
-            CustomSvgRasterizer.rasterizeSvgToBitmap(bytes.toString(Charsets.UTF_8), targetSizePx = 512)
+            CustomSvgRasterizer.rasterizeSvgToBitmap(
+                bytes.toString(Charsets.UTF_8),
+                targetSizePx = if (cleanCategoryTag == "bg") 1024 else 512
+            )
                 ?: throw IllegalArgumentException("Could not parse SVG vector shapes in $fileName.")
         } else {
-            decodeDownsampledBitmap(bytes, maxDim = 640)
+            decodeDownsampledBitmap(bytes, maxDim = if (cleanCategoryTag == "bg") 1280 else 640)
                 ?: throw IllegalArgumentException("Unsupported or corrupted image file: $fileName.")
         }
 
@@ -207,7 +264,7 @@ class CustomAssetRepository(private val context: Context) {
             widthPx = decodedBitmap.width,
             heightPx = decodedBitmap.height,
             isLearnedAsset = false,
-            assetCategoryTag = "stage_object",
+            assetCategoryTag = cleanCategoryTag,
             sourceLabel = if (isSvg) "Uploaded SVG" else "Uploaded PNG"
         )
 
@@ -257,6 +314,49 @@ class CustomAssetRepository(private val context: Context) {
         return asset
     }
 
+    /**
+     * Persists a validated 2.5D/3D declarative [VectorBlueprintEngine.VectorBlueprint]
+     * into `.blueprint.json`, rasterizes its crisp thumbnail into `bitmapCache`,
+     * and stores it in `blueprintCache` + `GramToon_LearnedAssets`.
+     */
+    fun saveGeneratedBlueprintAsset(
+        assetId: String,
+        displayName: String,
+        blueprint: VectorBlueprintEngine.VectorBlueprint,
+        categoryTag: String,
+        sourceLabel: String,
+        motionPreset: CustomAssetMotionPreset
+    ): CustomStageAsset? {
+        val cleanId = normalizeAssetId(assetId)
+        if (cleanId.isBlank()) return null
+
+        val targetPx = if (categoryTag == "bg") 768 else 512
+        val bmp = VectorBlueprintEngine.rasterizeBlueprintToBitmap(blueprint, targetSizePx = targetPx) ?: return null
+        val outFile = File(assetsDir, "asset_${cleanId}.blueprint.json")
+        outFile.writeText(blueprint.rawJson, Charsets.UTF_8)
+
+        val asset = CustomStageAsset(
+            assetId = cleanId,
+            displayName = displayName.ifBlank { cleanId.replace('_', ' ') },
+            fileName = "${cleanId}.blueprint.json",
+            localFilePath = outFile.absolutePath,
+            isSvg = false,
+            isBlueprint = true,
+            motionPreset = motionPreset,
+            widthPx = bmp.width,
+            heightPx = bmp.height,
+            isLearnedAsset = true,
+            assetCategoryTag = categoryTag,
+            sourceLabel = sourceLabel
+        )
+
+        blueprintCache[cleanId] = blueprint
+        bitmapCache[cleanId] = bmp
+        assetIndex[cleanId] = asset
+        persistManifest()
+        return asset
+    }
+
     fun updateMotionPreset(assetId: String, preset: CustomAssetMotionPreset): CustomStageAsset? {
         val key = normalizeAssetId(assetId)
         val existing = assetIndex[key] ?: return null
@@ -270,6 +370,7 @@ class CustomAssetRepository(private val context: Context) {
         val key = normalizeAssetId(assetId)
         val removed = assetIndex.remove(key)
         bitmapCache.remove(key)
+        blueprintCache.remove(key)
         if (removed != null) {
             runCatching { File(removed.localFilePath).delete() }
         }
@@ -319,6 +420,7 @@ class CustomAssetRepository(private val context: Context) {
                     put("fileName", asset.fileName)
                     put("localFilePath", asset.localFilePath)
                     put("isSvg", asset.isSvg)
+                    put("isBlueprint", asset.isBlueprint)
                     put("motionPreset", asset.motionPreset.id)
                     put("widthPx", asset.widthPx)
                     put("heightPx", asset.heightPx)
@@ -327,14 +429,14 @@ class CustomAssetRepository(private val context: Context) {
                     put("sourceLabel", asset.sourceLabel)
                 }
                 arr.put(baseObj)
-                if (asset.isLearnedAsset && asset.isSvg) {
-                    val svgText = runCatching {
+                if (asset.isLearnedAsset && (asset.isBlueprint || asset.isSvg)) {
+                    val fileText = runCatching {
                         File(asset.localFilePath).takeIf { it.exists() }?.readText(Charsets.UTF_8)
                     }.getOrNull().orEmpty()
-                    if (svgText.isNotBlank()) {
+                    if (fileText.isNotBlank()) {
                         learnedArr.put(
                             JSONObject(baseObj.toString()).apply {
-                                put("svgXml", svgText)
+                                if (asset.isBlueprint) put("blueprintJson", fileText) else put("svgXml", fileText)
                             }
                         )
                     }

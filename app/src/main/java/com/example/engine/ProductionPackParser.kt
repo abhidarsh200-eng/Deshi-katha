@@ -3,16 +3,21 @@ package com.example.engine
 import com.example.data.AssetRegistry
 import com.example.data.CharacterCatalog
 import com.example.data.CustomAssetRepository
+import com.example.model.BlockingMode
 import com.example.model.CameraCue
 import com.example.model.CharacterAction
 import com.example.model.CharacterRig
 import com.example.model.ComedyEpisode
 import com.example.model.ComedyScene
+import com.example.model.CustomCastMember
 import com.example.model.CutawayBubble
 import com.example.model.DialogueLine
 import com.example.model.Emotion
+import com.example.model.FacingMode
 import com.example.model.LightingMode
+import com.example.model.ListenerReaction
 import com.example.model.SceneCharacterPlacement
+import com.example.model.StoryInteraction
 import com.example.model.VoiceoverTrack
 import com.example.model.YouTubeMetadata
 import org.json.JSONArray
@@ -77,11 +82,23 @@ object ProductionPackParser {
         val action: CharacterAction,
         val propId: String?,
         val stageObjects: List<String>,
+        val backgroundCharacters: List<String>,
         val cutawayBubble: CutawayBubble?,
         val cameraCue: CameraCue,
         val rawCamToken: String,
         val sfxId: String?,
-        val explicitBwFreeze: Boolean
+        val explicitBwFreeze: Boolean,
+        val blocking: BlockingMode? = null,
+        val interaction: StoryInteraction? = null,
+        val facing: FacingMode? = null,
+        val listenerReaction: ListenerReaction? = null,
+        val breakingNews: String? = null,
+        val isSoloCue: Boolean = false,
+        val customCast: List<CustomCastMember>? = null,
+        val locationId: String? = null,
+        val anchorId: String? = null,
+        val pose: String? = null,
+        val hasExplicitCam: Boolean = true
     )
 
     data class ProductionPackParseResult(
@@ -91,7 +108,8 @@ object ProductionPackParser {
         val sceneCount: Int,
         val cueCount: Int,
         val generatedScriptText: String,
-        val distinctSpeakers: List<String>
+        val distinctSpeakers: List<String>,
+        val generatedProceduralRigs: List<CharacterRig> = emptyList()
     )
 
     data class JsonPreviewStats(
@@ -238,6 +256,18 @@ object ProductionPackParser {
         require(cleaned.length <= MAX_JSON_CHARS) { "Director JSON exceeds 2 MB size limit." }
 
         val (declaredTitle, declaredTotalSec, rawArray) = extractRootAndCueArray(cleaned)
+        val rootObj = if (cleaned.startsWith("{")) runCatching { JSONObject(cleaned) }.getOrNull() else null
+        val (rootShoutouts, rootEasterEggs) = extractRootViralMeta(cleaned)
+
+        // Minimal-Asset JSON-Driven Character Spawner: dynamically synthesize lightweight procedural
+        // rigs from JSON `characters` specs and any novel speaker/character IDs without external files!
+        val generatedProceduralRigs = ProceduralJsonAssetSpawner.spawnProceduralRigsFromJson(
+            rootObj = rootObj,
+            cueArray = rawArray,
+            existingCustomRigs = customRigs
+        )
+        val effectiveCustomRigs = mergeCharacterRigs(customRigs, generatedProceduralRigs)
+
         val parsedCues = mutableListOf<ParsedDirectorCue>()
         var cursorSec = 0f
         val limit = rawArray.length().coerceAtMost(MAX_CUES)
@@ -249,11 +279,19 @@ object ProductionPackParser {
             val nestedLines = obj.optJSONArray("dialogue_lines") ?: obj.optJSONArray("lines")
             if (nestedLines != null && nestedLines.length() > 0 && !obj.has("text") && !obj.has("dialogue")) {
                 val parentSceneId = readStringField(obj, "scene_id", "sceneId").ifBlank { "${i + 1}" }
-                val parentBg = readStringField(obj, "bg", "background_id", "background").ifBlank { "panchayat_bhawan" }
+                val parentBg = readStringField(obj, "bg", "location", "background_id", "background").ifBlank { "panchayat_bhawan" }
                 val parentLight = readStringField(obj, "light", "lighting").ifBlank { "day" }
+                val parentSceneChars = ProceduralJsonAssetSpawner.extractSceneCharacterTokens(obj)
                 val parentLeft = readStringField(obj, "left_character", "leftCharacter")
+                    .ifBlank { parentSceneChars.getOrNull(0).orEmpty() }
                 val parentRight = readStringField(obj, "right_character", "rightCharacter")
-                val parentStageObjects = readStageObjectsField(obj)
+                    .ifBlank { parentSceneChars.getOrNull(1).orEmpty() }
+                val (_, parentAssets) = ProceduralJsonAssetSpawner.extractPropsAndAssetsFromCue(obj)
+                val parentStageObjects = (readStageObjectsField(obj) + parentAssets).distinct()
+                val parentBgChars = (
+                    readBackgroundCharactersField(obj, effectiveCustomRigs) +
+                        parentSceneChars.drop(2).map { ScriptEntityDetector.resolveCharacterId(it, effectiveCustomRigs) }
+                    ).distinct()
                 for (j in 0 until nestedLines.length()) {
                     val lineObj = nestedLines.optJSONObject(j) ?: continue
                     val cue = parseSingleCueObject(
@@ -264,8 +302,9 @@ object ProductionPackParser {
                         fallbackLeft = parentLeft,
                         fallbackRight = parentRight,
                         fallbackStageObjects = parentStageObjects,
+                        fallbackBackgroundCharacters = parentBgChars,
                         fallbackCursorSec = cursorSec,
-                        customRigs = customRigs
+                        customRigs = effectiveCustomRigs
                     )
                     cursorSec = cue.endSec
                     parsedCues.add(cue)
@@ -279,8 +318,9 @@ object ProductionPackParser {
                     fallbackLeft = "",
                     fallbackRight = "",
                     fallbackStageObjects = emptyList(),
+                    fallbackBackgroundCharacters = emptyList(),
                     fallbackCursorSec = cursorSec,
-                    customRigs = customRigs
+                    customRigs = effectiveCustomRigs
                 )
                 cursorSec = cue.endSec
                 parsedCues.add(cue)
@@ -294,7 +334,7 @@ object ProductionPackParser {
         // Ensure cues are ordered chronologically by start_sec while preserving original order on ties
         val orderedCues = parsedCues.sortedWith(compareBy<ParsedDirectorCue> { it.startSec })
 
-        // Group consecutive cues that share identical scene_id + bg + light + left_character + right_character
+        // Group consecutive cues that share identical scene_id + bg + location + light + left_character + right_character
         // so EVERY single cue renders its exact locked bg, light, left_character, and right_character 1-to-1!
         val sceneGroups = mutableListOf<MutableList<ParsedDirectorCue>>()
         orderedCues.forEach { cue ->
@@ -303,6 +343,7 @@ object ProductionPackParser {
             if (currentGroup != null && head != null &&
                 head.sceneId == cue.sceneId &&
                 head.bgId == cue.bgId &&
+                (head.locationId ?: head.bgId) == (cue.locationId ?: cue.bgId) &&
                 head.lighting == cue.lighting &&
                 head.leftCharacterId == cue.leftCharacterId &&
                 head.rightCharacterId == cue.rightCharacterId
@@ -323,30 +364,43 @@ object ProductionPackParser {
                 else -> "none"
             }
 
-            // Strictly 2 distinct characters: left_character on left, right_character on right (left !== right)
-            val placements = listOf(
-                SceneCharacterPlacement(
-                    characterId = head.leftCharacterId,
-                    xNorm = 0.27f,
-                    facingRight = true,
-                    propId = null
-                ),
-                SceneCharacterPlacement(
-                    characterId = head.rightCharacterId,
-                    xNorm = 0.73f,
-                    facingRight = false,
-                    propId = null
+            // Solo cue (right_character: "" / null / solo_outro) -> 1 centered character; otherwise 2 well-spaced characters
+            val placements = if (head.isSoloCue || head.rightCharacterId.isBlank()) {
+                listOf(
+                    SceneCharacterPlacement(
+                        characterId = head.leftCharacterId,
+                        xNorm = 0.50f,
+                        facingRight = true,
+                        propId = null
+                    )
                 )
-            )
+            } else {
+                listOf(
+                    SceneCharacterPlacement(
+                        characterId = head.leftCharacterId,
+                        xNorm = 0.27f,
+                        facingRight = true,
+                        propId = null
+                    ),
+                    SceneCharacterPlacement(
+                        characterId = head.rightCharacterId,
+                        xNorm = 0.73f,
+                        facingRight = false,
+                        propId = null
+                    )
+                )
+            }
 
-            allSpeakersSeen.add(CharacterCatalog.findById(head.leftCharacterId, customRigs).name)
-            allSpeakersSeen.add(CharacterCatalog.findById(head.rightCharacterId, customRigs).name)
+            allSpeakersSeen.add(CharacterCatalog.findById(head.leftCharacterId, effectiveCustomRigs).name)
+            if (head.rightCharacterId.isNotBlank()) {
+                allSpeakersSeen.add(CharacterCatalog.findById(head.rightCharacterId, effectiveCustomRigs).name)
+            }
 
             val dialogueLines = group.mapIndexed { lIdx, cue ->
-                val listenerId = if (cue.activeSpeakerId.equals(head.leftCharacterId, ignoreCase = true)) {
-                    head.rightCharacterId
-                } else {
-                    head.leftCharacterId
+                val listenerId = when {
+                    cue.isSoloCue || head.rightCharacterId.isBlank() -> null
+                    cue.activeSpeakerId.equals(head.leftCharacterId, ignoreCase = true) -> head.rightCharacterId
+                    else -> head.leftCharacterId
                 }
                 val durMs = ((cue.endSec - cue.startSec) * 1000f).roundToLong().coerceAtLeast(250L)
 
@@ -358,6 +412,7 @@ object ProductionPackParser {
                     action = cue.action,
                     propId = cue.propId, // Strictly null when "none" -> completely empty hands!
                     stageObjects = cue.stageObjects,
+                    backgroundCharacters = cue.backgroundCharacters,
                     cutawayBubble = cue.cutawayBubble,
                     pauseBeforeMs = 0L,
                     durationMs = durMs,
@@ -368,12 +423,26 @@ object ProductionPackParser {
                     sfxId = cue.sfxId,
                     explicitSfx = cue.sfxId != null,
                     explicitBwFreeze = cue.explicitBwFreeze,
-                    explicitCameraCue = true
+                    explicitCameraCue = cue.hasExplicitCam,
+                    blocking = cue.blocking,
+                    interaction = cue.interaction,
+                    facing = cue.facing,
+                    listenerReaction = cue.listenerReaction,
+                    breakingNews = cue.breakingNews,
+                    cueLighting = cue.lighting,
+                    cueLeftCharacterId = cue.leftCharacterId,
+                    cueRightCharacterId = cue.rightCharacterId.ifBlank { null },
+                    isSoloCue = cue.isSoloCue || cue.rightCharacterId.isBlank(),
+                    customCast = cue.customCast,
+                    locationId = cue.locationId,
+                    anchorId = cue.anchorId,
+                    pose = cue.pose
                 )
             }
 
             val sceneStart = group.first().startSec
             val sceneEnd = group.last().endSec
+            val sceneBgChars = group.flatMap { it.backgroundCharacters }.distinct()
 
             ComedyScene(
                 sceneId = "pack_scene_${head.sceneId}_${sIdx + 1}",
@@ -385,6 +454,7 @@ object ProductionPackParser {
                 startSec = sceneStart,
                 endSec = sceneEnd,
                 backgroundLocked = true,
+                backgroundCharacters = sceneBgChars,
                 charactersPresent = placements,
                 dialogueLines = dialogueLines
             )
@@ -421,14 +491,16 @@ object ProductionPackParser {
                 title = "${cleanTitle.take(50)} | GramToon Studio",
                 description = "Broadcast-ready 2D village comedy episode synced 1-to-1 from Production Pack Director JSON.",
                 tags = listOf("GramToon Studio", "Panchayat Comedy", "Hindi Cartoon", "2D Animation"),
-                thumbnailHookText = cleanTitle.uppercase().take(24),
+                thumbnailHookText = cleanTitle,
                 thumbnailSubtext = "FULL ${formatClock(totalSec)} EPISODE",
                 leadCharacterId = firstLead,
                 coStarCharacterId = firstCoStar
-            )
+            ),
+            viewerShoutouts = rootShoutouts,
+            easterEggs = rootEasterEggs
         )
 
-        val generatedScript = buildDirectorScriptFromCues(orderedCues, customRigs)
+        val generatedScript = buildDirectorScriptFromCues(orderedCues, effectiveCustomRigs)
 
         return ProductionPackParseResult(
             episode = episode,
@@ -437,8 +509,20 @@ object ProductionPackParser {
             sceneCount = comedyScenes.size,
             cueCount = orderedCues.size,
             generatedScriptText = generatedScript,
-            distinctSpeakers = allSpeakersSeen.toList()
+            distinctSpeakers = allSpeakersSeen.toList(),
+            generatedProceduralRigs = generatedProceduralRigs
         )
+    }
+
+    private fun mergeCharacterRigs(
+        existing: List<CharacterRig>,
+        generated: List<CharacterRig>
+    ): List<CharacterRig> {
+        if (generated.isEmpty()) return existing
+        val merged = LinkedHashMap<String, CharacterRig>()
+        existing.forEach { merged[it.id.lowercase()] = it }
+        generated.forEach { merged[it.id.lowercase()] = it }
+        return merged.values.toList()
     }
 
     /**
@@ -481,15 +565,45 @@ object ProductionPackParser {
         fallbackLeft: String,
         fallbackRight: String,
         fallbackStageObjects: List<String>,
+        fallbackBackgroundCharacters: List<String>,
         fallbackCursorSec: Float,
         customRigs: List<CharacterRig>
     ): ParsedDirectorCue {
         val sceneId = readStringField(obj, "scene_id", "sceneId").ifBlank { fallbackSceneId }
-        val rawBg = readStringField(obj, "bg", "background", "background_id").ifBlank { fallbackBg }
+        val directLocationRaw = readStringField(obj, "location", "bg", "background", "background_id")
+            .trim()
+            .takeIf { it.isNotBlank() }
+        val directBg = directLocationRaw.orEmpty()
+        val directLight = readStringField(obj, "light", "lighting")
+        val cueCharacters = ProceduralJsonAssetSpawner.extractSceneCharacterTokens(obj)
+        val previewTextForRoute = readStringField(obj, "text", "dialogue", "line")
+        val loreRoute = if (directBg.isBlank()) {
+            PhuleraLoreEngine.routeStoryLocationAndProps(
+                sceneTitle = sceneId,
+                rawBackgroundHint = fallbackBg.takeUnless { it == "panchayat_bhawan" },
+                dialogueTexts = listOf(previewTextForRoute),
+                actorIds = (listOfNotNull(
+                    readStringField(obj, "active_speaker", "speaker", "speaker_id").ifBlank { null },
+                    readStringField(obj, "left_character", "leftCharacter").ifBlank { null },
+                    readStringField(obj, "right_character", "rightCharacter", "listener").ifBlank { null }
+                ) + cueCharacters).distinct()
+            )
+        } else null
+        val rawBg = directBg.ifBlank { loreRoute?.backgroundId ?: fallbackBg }
         val bgId = ScriptEntityDetector.resolveKnownBackgroundIdOrNull(rawBg)
             ?: CustomAssetRepository.normalizeAssetId(rawBg).ifBlank { "panchayat_bhawan" }
+        val normalizedLocationToken = rawBg.trim().lowercase().replace(Regex("[\\s-]+"), "_")
+        val anchorRaw = readStringField(obj, "anchor", "anchor_id", "anchorId", "spot")
+            .trim()
+            .takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+        val derivedAnchorId = anchorRaw ?: when (normalizedLocationToken) {
+            "flag_chabutra" -> "flag_chabutra"
+            "water_tanki_top", "tanki_top" -> "water_tanki_top"
+            "peepal_chowk", "peepal_chabutra" -> "peepal_chabutra"
+            else -> null
+        }
 
-        val rawLight = readStringField(obj, "light", "lighting").ifBlank { fallbackLight }
+        val rawLight = directLight.ifBlank { loreRoute?.lightingOverride?.name?.lowercase() ?: fallbackLight }
         val lighting = ScriptEntityDetector.resolveLightingMode(rawLight)
 
         val rawStart = obj.optDouble("start_sec", obj.optDouble("startSec", fallbackCursorSec.toDouble())).toFloat()
@@ -498,8 +612,30 @@ object ProductionPackParser {
         val safeEnd = if (rawEnd.isFinite() && rawEnd > safeStart + 0.05f) rawEnd else (safeStart + 2.5f)
 
         val rawSpeaker = readStringField(obj, "active_speaker", "speaker", "speaker_id", "speakerId", "speaker_role")
-        val rawLeft = readStringField(obj, "left_character", "leftCharacter", "left").ifBlank { fallbackLeft }
-        val rawRight = readStringField(obj, "right_character", "rightCharacter", "right").ifBlank { fallbackRight }
+        val rawLeft = readStringField(obj, "left_character", "leftCharacter", "left")
+            .ifBlank { cueCharacters.getOrNull(0).orEmpty() }
+            .ifBlank { fallbackLeft }
+        val hasExplicitRightKey = obj.has("right_character") || obj.has("rightCharacter") || obj.has("right") ||
+            obj.has("listener") || obj.has("listener_character") || obj.has("listenerCharacter")
+        val rawRightDirect = readStringField(
+            obj,
+            "right_character", "rightCharacter", "right",
+            "listener", "listener_character", "listenerCharacter", "co_star"
+        )
+        val isRightExplicitlyEmpty = hasExplicitRightKey && (
+            rawRightDirect.isBlank() ||
+                rawRightDirect.equals("none", ignoreCase = true) ||
+                rawRightDirect.equals("null", ignoreCase = true)
+            )
+        val blocking = BlockingMode.fromStringOrNull(readStringField(obj, "blocking", "blocking_mode", "blockingMode"))
+        val isSoloCue = isRightExplicitlyEmpty || blocking == BlockingMode.SOLO_OUTRO
+        val rawRight = if (isSoloCue) {
+            ""
+        } else {
+            rawRightDirect
+                .ifBlank { cueCharacters.getOrNull(1).orEmpty() }
+                .ifBlank { fallbackRight }
+        }
 
         val speakerCandidate = if (rawSpeaker.isNotBlank()) {
             ScriptEntityDetector.resolveCharacterId(rawSpeaker, customRigs)
@@ -515,23 +651,26 @@ object ProductionPackParser {
             speakerCandidate
         }
 
-        var rightId = if (rawRight.isNotBlank()) {
-            ScriptEntityDetector.resolveCharacterId(rawRight, customRigs)
-        } else {
-            pickDistinctCoStar(leftId)
+        var rightId = when {
+            isSoloCue -> ""
+            rawRight.isNotBlank() -> ScriptEntityDetector.resolveCharacterId(rawRight, customRigs)
+            else -> pickDistinctCoStar(leftId)
         }
 
-        // Strictly enforce left !== right
-        if (leftId.equals(rightId, ignoreCase = true)) {
+        // Strictly enforce left !== right when 2 characters are present
+        if (!isSoloCue && leftId.equals(rightId, ignoreCase = true)) {
             rightId = pickDistinctCoStar(leftId)
         }
 
-        // Guarantee active_speaker is visibly present on stage (either Left or Right) without breaking left !== right
+        // Guarantee active_speaker is visibly present on stage without breaking solo unmounting
         val activeSpeakerId = when {
+            isSoloCue -> {
+                leftId = if (rawSpeaker.isNotBlank()) speakerCandidate else leftId
+                leftId
+            }
             speakerCandidate.equals(leftId, ignoreCase = true) -> leftId
             speakerCandidate.equals(rightId, ignoreCase = true) -> rightId
             else -> {
-                // Place active_speaker on left while keeping right distinct
                 leftId = speakerCandidate
                 if (leftId.equals(rightId, ignoreCase = true)) {
                     rightId = pickDistinctCoStar(leftId)
@@ -545,24 +684,43 @@ object ProductionPackParser {
             .trim()
 
         val emotion = Emotion.fromString(readStringField(obj, "emotion"))
-        val action = CharacterAction.fromString(readStringField(obj, "action"))
+        val rawPose = readStringField(obj, "pose", "speaker_pose", "stance")
+            .trim()
+            .takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+        val rawActionStr = readStringField(obj, "action")
+        val action = CharacterAction.fromString(rawActionStr.ifBlank { rawPose.orEmpty() })
 
-        // Strict prop discipline: "none" or empty = completely empty hands (null)! Also preserves custom asset IDs!
+        // Strict prop discipline + minimal-asset JSON `assets`/`props` support (zero external downloads!)
+        val (spawnedHandProp, spawnedAssets) = ProceduralJsonAssetSpawner.extractPropsAndAssetsFromCue(obj)
         val rawProp = readStringField(obj, "prop", "prop_id", "propId")
-        val propId = sanitizeOptionalProp(rawProp)
+        val propId = sanitizeOptionalProp(rawProp) ?: spawnedHandProp
 
-        // Optional stage_objects array (e.g., ["flying_drone", "falling_petals", "my_custom_asset"])
-        val cueStageObjects = if (obj.has("stage_objects") || obj.has("stageObjects")) {
-            readStageObjectsField(obj)
+        // Optional stage_objects / assets / props array (e.g., ["flying_drone", "biometric_machine"])
+        val hasDirectAssets = obj.has("stage_objects") || obj.has("stageObjects") || obj.has("assets") || obj.has("props")
+        val cueStageObjects = if (hasDirectAssets) {
+            (readStageObjectsField(obj) + spawnedAssets).distinct()
         } else {
             fallbackStageObjects
+        }
+
+        // Optional background_characters array + overflow characters beyond left/right from `characters`
+        val extraSceneBgChars = cueCharacters.drop(2).map { ScriptEntityDetector.resolveCharacterId(it, customRigs) }
+        val rawBgChars = if (obj.has("background_characters") || obj.has("backgroundCharacters") || extraSceneBgChars.isNotEmpty()) {
+            (readBackgroundCharactersField(obj, customRigs) + extraSceneBgChars).distinct()
+        } else {
+            fallbackBackgroundCharacters
+        }
+        val cueBgCharacters = rawBgChars.filter { id ->
+            !id.equals(leftId, ignoreCase = true) && (rightId.isBlank() || !id.equals(rightId, ignoreCase = true))
         }
 
         // Optional cutaway_bubble: { "label": "Ration Card", "icon": "🪪" } (or custom asset_id)
         val cutawayBubble = parseCutawayBubble(obj.optJSONObject("cutaway_bubble") ?: obj.optJSONObject("cutawayBubble"))
 
         // Exact 1-to-1 camera cue mapping
-        val rawCam = readStringField(obj, "cam", "camera", "camera_cue", "cameraCue")
+        val rawCamInput = readStringField(obj, "cam", "camera", "cam_angle", "camera_angle", "camera_cue", "cameraCue")
+        val hasExplicitCam = rawCamInput.isNotBlank()
+        val rawCam = rawCamInput
             .lowercase()
             .ifBlank { "medium_closeup_speaker" }
         val cameraCue = CameraCue.fromString(rawCam)
@@ -571,6 +729,14 @@ object ProductionPackParser {
         // Strict SFX handling: "none" or empty = null
         val rawSfx = readStringField(obj, "sfx", "sfx_id", "sfxId")
         val sfxId = sanitizeOptionalSfx(rawSfx)
+
+        // Optional Story Choreography & Blocking Director fields
+        val interaction = StoryInteraction.fromStringOrNull(readStringField(obj, "interaction", "story_interaction", "storyInteraction"))
+        val facing = FacingMode.fromStringOrNull(readStringField(obj, "facing", "facing_mode", "facingMode"))
+        val listenerReaction = ListenerReaction.fromStringOrNull(readStringField(obj, "listener_reaction", "listenerReaction", "reaction"))
+        val breakingNews = readStringField(obj, "breaking_news", "breakingNews")
+            .takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+        val customCast = readCustomCastField(obj, customRigs)
 
         return ParsedDirectorCue(
             sceneId = sceneId,
@@ -586,12 +752,51 @@ object ProductionPackParser {
             action = action,
             propId = propId,
             stageObjects = cueStageObjects,
+            backgroundCharacters = cueBgCharacters,
             cutawayBubble = cutawayBubble,
             cameraCue = cameraCue,
             rawCamToken = rawCam,
             sfxId = sfxId,
-            explicitBwFreeze = explicitBwFreeze
+            explicitBwFreeze = explicitBwFreeze,
+            blocking = blocking,
+            interaction = interaction,
+            facing = facing,
+            listenerReaction = listenerReaction,
+            breakingNews = breakingNews,
+            isSoloCue = isSoloCue,
+            customCast = customCast,
+            locationId = normalizedLocationToken.takeIf { it.isNotBlank() },
+            anchorId = derivedAnchorId,
+            pose = rawPose,
+            hasExplicitCam = hasExplicitCam
         )
+    }
+
+    private fun readCustomCastField(
+        obj: JSONObject,
+        customRigs: List<CharacterRig>
+    ): List<CustomCastMember>? {
+        val arr = obj.optJSONArray("custom_cast") ?: obj.optJSONArray("customCast") ?: return null
+        val members = mutableListOf<CustomCastMember>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val rawName = readStringField(item, "name", "character_id", "characterId", "id")
+            if (rawName.isBlank()) continue
+            val resolvedId = ScriptEntityDetector.resolveCharacterId(rawName, customRigs)
+            val rawX = item.optDouble("x", 0.0).toFloat().let { if (it.isFinite()) it else 0f }
+            val rawZ = item.optDouble("z", 2.2).toFloat().let { if (it.isFinite()) it else 2.2f }
+            val (clampedX, clampedZ) = CentralDirectorEngine.clampWorldXZ(rawX, rawZ)
+            val facing = FacingMode.fromStringOrNull(readStringField(item, "facing", "facing_mode")) ?: FacingMode.CAMERA
+            members.add(
+                CustomCastMember(
+                    name = resolvedId,
+                    x = clampedX,
+                    z = clampedZ,
+                    facing = facing
+                )
+            )
+        }
+        return members.takeIf { it.isNotEmpty() }
     }
 
     private fun readStageObjectsField(obj: JSONObject): List<String> {
@@ -603,6 +808,24 @@ object ProductionPackParser {
                 val canonical = ScriptEntityDetector.resolveExplicitPropOrAssetId(raw)
                     ?: CustomAssetRepository.normalizeAssetId(raw)
                 if (canonical.isNotBlank()) items.add(canonical)
+            }
+        }
+        return items.toList()
+    }
+
+    private fun readBackgroundCharactersField(
+        obj: JSONObject,
+        customRigs: List<CharacterRig>
+    ): List<String> {
+        val arr = obj.optJSONArray("background_characters") ?: obj.optJSONArray("backgroundCharacters") ?: return emptyList()
+        val items = linkedSetOf<String>()
+        for (i in 0 until arr.length()) {
+            val rawToken = when (val entry = arr.opt(i)) {
+                is JSONObject -> readStringField(entry, "character_id", "characterId", "id", "name", "speaker")
+                else -> entry?.toString()?.trim().orEmpty()
+            }
+            if (rawToken.isNotEmpty() && !rawToken.equals("none", ignoreCase = true) && !rawToken.equals("null", ignoreCase = true)) {
+                items.add(ScriptEntityDetector.resolveCharacterId(rawToken, customRigs))
             }
         }
         return items.toList()
@@ -641,6 +864,39 @@ object ProductionPackParser {
             ?: root.optJSONArray("dialogue")
             ?: throw IllegalArgumentException("Missing 'scenes' array in Director JSON.")
         return Triple(title, totalDur, arr)
+    }
+
+    private fun extractRootViralMeta(cleanedJson: String): Pair<List<String>, List<String>> {
+        if (!cleanedJson.startsWith("{")) return emptyList<String>() to emptyList()
+        return runCatching {
+            val root = JSONObject(cleanedJson)
+            val shoutouts = readStringListField(root, "viewer_shoutouts", "viewerShoutouts")
+            val easterEggs = readStringListField(root, "easter_eggs", "easterEggs")
+            shoutouts to easterEggs
+        }.getOrDefault(emptyList<String>() to emptyList())
+    }
+
+    private fun readStringListField(obj: JSONObject, vararg keys: String): List<String> {
+        for (key in keys) {
+            val arr = obj.optJSONArray(key)
+            if (arr != null) {
+                val out = linkedSetOf<String>()
+                for (i in 0 until arr.length()) {
+                    val value = arr.optString(i, "").trim()
+                    if (value.isNotBlank() && !value.equals("none", ignoreCase = true)) {
+                        out.add(value)
+                    }
+                }
+                if (out.isNotEmpty()) return out.toList()
+            } else {
+                val str = obj.optString(key, "").trim()
+                if (str.isNotBlank() && !str.equals("null", ignoreCase = true)) {
+                    val split = str.split(',', ';').map { it.trim() }.filter { it.isNotBlank() }
+                    if (split.isNotEmpty()) return split.distinct()
+                }
+            }
+        }
+        return emptyList()
     }
 
     private fun extractJsonPayload(raw: String): String {

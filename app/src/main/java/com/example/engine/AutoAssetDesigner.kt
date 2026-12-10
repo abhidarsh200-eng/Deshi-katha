@@ -52,12 +52,22 @@ object AutoAssetDesigner {
         "lathi", "lathi_stick",
         "cash_bundle",
         "sweets_box",
-        "clipboard"
+        "clipboard",
+        "dhaniya_mirchi",
+        "chappal",
+        "english_notice",
+        "biometric_error",
+        "cycle"
     )
 
     fun isBuiltInKnownAsset(rawId: String, categoryTag: String): Boolean {
         val clean = CustomAssetRepository.normalizeAssetId(rawId)
         if (clean.isBlank() || clean == "none" || clean == "null") return true
+        if (com.example.data.VillagePackRepository.getAsset(clean) != null ||
+            com.example.data.VillagePackRepository.getBackground(clean) != null
+        ) {
+            return true
+        }
         return when (categoryTag) {
             "bg" -> clean in BUILTIN_BACKGROUNDS
             "prop" -> clean in BUILTIN_HAND_PROPS ||
@@ -91,10 +101,17 @@ object AutoAssetDesigner {
 
     fun findMissingAssetSpecs(
         episode: ComedyEpisode,
-        existingCustomAssets: List<CustomStageAsset>
+        existingCustomAssets: List<CustomStageAsset>,
+        customRigs: List<com.example.model.CharacterRig> = emptyList()
     ): List<MissingAssetSpec> {
         val savedIds = hashSetOf<String>().apply {
             existingCustomAssets.forEach { add(CustomAssetRepository.normalizeAssetId(it.assetId)) }
+        }
+        val knownCastIds = hashSetOf<String>().apply {
+            com.example.data.CharacterCatalog.starterPack50.forEach {
+                add(CustomAssetRepository.normalizeAssetId(it.id))
+            }
+            customRigs.forEach { add(CustomAssetRepository.normalizeAssetId(it.id)) }
         }
         val missingById = linkedMapOf<String, MissingAssetSpec>()
 
@@ -103,6 +120,7 @@ object AutoAssetDesigner {
             if (raw.isBlank() || raw.equals("none", ignoreCase = true) || raw.equals("null", ignoreCase = true)) return
             val norm = CustomAssetRepository.normalizeAssetId(raw)
             if (norm.length < 2) return
+            if (categoryTag == "background_character" && norm in knownCastIds) return
             if (isBuiltInKnownAsset(norm, categoryTag)) return
             if (norm in savedIds || CustomAssetRepository.getRegisteredAsset(norm) != null) return
             if (!missingById.containsKey(norm)) {
@@ -117,8 +135,10 @@ object AutoAssetDesigner {
         episode.scenes.forEach { scene ->
             consider(scene.backgroundId, null, "bg")
             scene.stageObjects.forEach { objId -> consider(objId, null, "stage_object") }
+            scene.backgroundCharacters.forEach { charId -> consider(charId, null, "background_character") }
             scene.dialogueLines.forEach { line ->
                 line.stageObjects.forEach { objId -> consider(objId, null, "stage_object") }
+                line.backgroundCharacters.forEach { charId -> consider(charId, null, "background_character") }
                 line.propId?.let { consider(it, null, "prop") }
                 line.cutawayBubble?.let { bubble ->
                     val explicitCutawayId = bubble.assetId?.takeIf { it.isNotBlank() }
@@ -148,14 +168,14 @@ object AutoAssetDesigner {
         val cleanKey = openRouterApiKey.trim()
 
         specs.forEachIndexed { idx, spec ->
-            onProgress("Auto-Designing '${spec.displayName}' (${idx + 1}/${specs.size})...")
+            onProgress("Auto-Forging 2.5D '${spec.displayName}' (${idx + 1}/${specs.size})...")
             val motionPreset = inferMotionPreset(spec)
-            var chosenSvg: String? = null
-            var sourceLabel = "Offline SVG"
+            var chosenBlueprint: VectorBlueprintEngine.VectorBlueprint? = null
+            var sourceLabel = "Procedural 2.5D"
 
             if (cleanKey.isNotBlank()) {
                 val aiResult = runCatching {
-                    openRouterService.generateSvgForMissingAsset(
+                    openRouterService.generateBlueprintForMissingAsset(
                         apiKey = cleanKey,
                         assetId = spec.id,
                         displayName = spec.displayName,
@@ -164,28 +184,28 @@ object AutoAssetDesigner {
                 }.getOrNull()
 
                 if (aiResult != null) {
-                    val (candidateSvg, _) = aiResult
+                    val (candidateBp, _) = aiResult
                     val testTarget = if (spec.categoryTag == "bg") 512 else 256
-                    val testBmp = CustomSvgRasterizer.rasterizeSvgToBitmap(candidateSvg, testTarget)
+                    val testBmp = VectorBlueprintEngine.rasterizeBlueprintToBitmap(candidateBp, testTarget)
                     if (testBmp != null && hasVisiblePixels(testBmp)) {
-                        chosenSvg = candidateSvg
-                        sourceLabel = "OpenRouter SVG"
+                        chosenBlueprint = candidateBp
+                        sourceLabel = "AI Built"
                         aiCount++
                     }
                     testBmp?.recycle()
                 }
             }
 
-            if (chosenSvg == null) {
-                chosenSvg = generateProceduralFallbackSvg(spec)
-                sourceLabel = "Offline SVG"
+            if (chosenBlueprint == null) {
+                chosenBlueprint = VectorBlueprintEngine.generateProceduralFallbackBlueprint(spec)
+                sourceLabel = "Procedural 2.5D"
                 offlineCount++
             }
 
-            val saved = repository.saveGeneratedSvgAsset(
+            val saved = repository.saveGeneratedBlueprintAsset(
                 assetId = spec.id,
                 displayName = spec.displayName,
-                svgXml = chosenSvg,
+                blueprint = chosenBlueprint,
                 categoryTag = spec.categoryTag,
                 sourceLabel = sourceLabel,
                 motionPreset = motionPreset
@@ -200,6 +220,60 @@ object AutoAssetDesigner {
             aiCount = aiCount,
             offlineCount = offlineCount
         )
+    }
+
+    suspend fun regenerateSingleAssetWithAi(
+        assetId: String,
+        displayName: String,
+        categoryTag: String,
+        openRouterApiKey: String,
+        repository: CustomAssetRepository,
+        openRouterService: OpenRouterDirectorService
+    ): Pair<CustomStageAsset?, Boolean> = withContext(Dispatchers.IO) {
+        val spec = MissingAssetSpec(
+            id = CustomAssetRepository.normalizeAssetId(assetId),
+            displayName = displayName.ifBlank { assetId.replace('_', ' ') },
+            categoryTag = categoryTag
+        )
+        val motionPreset = inferMotionPreset(spec)
+        val cleanKey = openRouterApiKey.trim()
+        var chosenBlueprint: VectorBlueprintEngine.VectorBlueprint? = null
+        var usedAi = false
+
+        if (cleanKey.isNotBlank()) {
+            val aiResult = runCatching {
+                openRouterService.generateBlueprintForMissingAsset(
+                    apiKey = cleanKey,
+                    assetId = spec.id,
+                    displayName = spec.displayName,
+                    categoryTag = spec.categoryTag
+                )
+            }.getOrNull()
+            if (aiResult != null) {
+                val (candidateBp, _) = aiResult
+                val testTarget = if (spec.categoryTag == "bg") 512 else 256
+                val testBmp = VectorBlueprintEngine.rasterizeBlueprintToBitmap(candidateBp, testTarget)
+                if (testBmp != null && hasVisiblePixels(testBmp)) {
+                    chosenBlueprint = candidateBp
+                    usedAi = true
+                }
+                testBmp?.recycle()
+            }
+        }
+
+        if (chosenBlueprint == null) {
+            chosenBlueprint = VectorBlueprintEngine.generateProceduralFallbackBlueprint(spec)
+        }
+
+        val saved = repository.saveGeneratedBlueprintAsset(
+            assetId = spec.id,
+            displayName = spec.displayName,
+            blueprint = chosenBlueprint,
+            categoryTag = spec.categoryTag,
+            sourceLabel = if (usedAi) "AI Rebuilt" else "Procedural 2.5D",
+            motionPreset = motionPreset
+        )
+        saved to usedAi
     }
 
     fun inferMotionPreset(spec: MissingAssetSpec): CustomAssetMotionPreset {

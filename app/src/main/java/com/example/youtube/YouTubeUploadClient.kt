@@ -3,6 +3,7 @@ package com.example.youtube
 import com.example.model.YouTubeMetadata
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,6 +14,7 @@ import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 
 data class YouTubeUploadResult(
@@ -41,6 +43,12 @@ class YouTubeUploadClient {
         metadata: YouTubeMetadata,
         privacyStatus: String,
         scheduledPublishIso: String? = null,
+        locationDescription: String = ViralSeoTagEngine.DEFAULT_YOUTUBE_LOCATION,
+        defaultLanguage: String = ViralSeoTagEngine.DEFAULT_YOUTUBE_LANGUAGE,
+        defaultAudioLanguage: String = ViralSeoTagEngine.DEFAULT_YOUTUBE_AUDIO_LANGUAGE,
+        categoryId: String = ViralSeoTagEngine.DEFAULT_YOUTUBE_CATEGORY_ID,
+        onRegisterCall: (Call?) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
         onProgress: (Float) -> Unit = {}
     ): YouTubeUploadResult = withContext(Dispatchers.IO) {
         val cleanToken = accessToken.trim().removePrefix("Bearer ").trim()
@@ -56,6 +64,9 @@ class YouTubeUploadClient {
                 message = "Rendered video file is missing."
             )
         }
+        if (isCancelled()) {
+            return@withContext YouTubeUploadResult(success = false, message = "Upload cancelled")
+        }
 
         val mimeType = if (videoFile.name.endsWith(".webm", ignoreCase = true)) {
             "video/webm"
@@ -68,7 +79,9 @@ class YouTubeUploadClient {
             put("title", metadata.title.ifBlank { "Deshi Katha Comedy Episode" }.take(100))
             put("description", metadata.description)
             put("tags", JSONArray(metadata.tags))
-            put("categoryId", "23") // Comedy category on YouTube
+            put("categoryId", categoryId.ifBlank { "23" }) // Comedy category on YouTube
+            put("defaultLanguage", defaultLanguage.ifBlank { "hi" })
+            put("defaultAudioLanguage", defaultAudioLanguage.ifBlank { "hi" })
         }
         val status = JSONObject().apply {
             val effectivePrivacy = if (!scheduledPublishIso.isNullOrBlank()) "private" else privacyStatus.lowercase()
@@ -78,23 +91,29 @@ class YouTubeUploadClient {
             }
             put("selfDeclaredMadeForKids", false)
         }
+        val recordingDetails = JSONObject().apply {
+            put("locationDescription", locationDescription.ifBlank { "India" })
+        }
         val payloadJson = JSONObject().apply {
             put("snippet", snippet)
             put("status", status)
+            put("recordingDetails", recordingDetails)
         }.toString()
 
         // Step 1: Initiate YouTube Resumable Upload Session
         onProgress(0.03f)
         val initRequest = Request.Builder()
-            .url("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status")
+            .url("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,recordingDetails")
             .header("Authorization", "Bearer $cleanToken")
             .header("X-Upload-Content-Length", fileLength.toString())
             .header("X-Upload-Content-Type", mimeType)
             .post(payloadJson.toRequestBody("application/json; charset=UTF-8".toMediaType()))
             .build()
 
+        val initCall = client.newCall(initRequest)
+        onRegisterCall(initCall)
         val uploadSessionUrl: String = try {
-            client.newCall(initRequest).execute().use { initResp ->
+            initCall.execute().use { initResp ->
                 if (!initResp.isSuccessful) {
                     val raw = initResp.body?.string().orEmpty()
                     val errMsg = runCatching {
@@ -112,10 +131,15 @@ class YouTubeUploadClient {
                     )
             }
         } catch (e: Exception) {
-            return@withContext YouTubeUploadResult(
-                success = false,
-                message = "Upload init failed: ${e.localizedMessage ?: "Network error"}"
-            )
+            onRegisterCall(null)
+            return@withContext if (isCancelled() || initCall.isCanceled()) {
+                YouTubeUploadResult(success = false, message = "Upload cancelled")
+            } else {
+                YouTubeUploadResult(
+                    success = false,
+                    message = "Upload init failed: ${e.localizedMessage ?: "Network error"}"
+                )
+            }
         }
 
         // Step 2: Stream Video Bytes via PUT with live byte progress callbacks
@@ -128,6 +152,9 @@ class YouTubeUploadClient {
                 var lastReportedPct = -1
                 videoFile.inputStream().use { input ->
                     while (true) {
+                        if (isCancelled()) {
+                            throw InterruptedIOException("Upload cancelled")
+                        }
                         val read = input.read(buffer)
                         if (read <= 0) break
                         sink.write(buffer, 0, read)
@@ -150,8 +177,10 @@ class YouTubeUploadClient {
             .put(streamingBody)
             .build()
 
+        val uploadCall = client.newCall(uploadRequest)
+        onRegisterCall(uploadCall)
         return@withContext try {
-            client.newCall(uploadRequest).execute().use { response ->
+            uploadCall.execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (response.isSuccessful) {
                     onProgress(1f)
@@ -176,7 +205,71 @@ class YouTubeUploadClient {
                 }
             }
         } catch (e: Exception) {
-            YouTubeUploadResult(success = false, message = "Upload failed: ${e.localizedMessage ?: "Network error"}")
+            if (isCancelled() || uploadCall.isCanceled()) {
+                YouTubeUploadResult(success = false, message = "Upload cancelled")
+            } else {
+                YouTubeUploadResult(success = false, message = "Upload failed: ${e.localizedMessage ?: "Network error"}")
+            }
+        } finally {
+            onRegisterCall(null)
+        }
+    }
+
+    /**
+     * Sets a custom thumbnail on an uploaded YouTube video/Short via YouTube Data API v3 `thumbnails.set`.
+     */
+    suspend fun uploadThumbnail(
+        accessToken: String,
+        videoId: String,
+        imageFile: File,
+        onRegisterCall: (Call?) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
+    ): YouTubeUploadResult = withContext(Dispatchers.IO) {
+        val cleanToken = accessToken.trim().removePrefix("Bearer ").trim()
+        val cleanVideoId = videoId.trim()
+        if (cleanToken.isBlank() || cleanVideoId.isBlank() || !imageFile.exists() || imageFile.length() == 0L) {
+            return@withContext YouTubeUploadResult(success = false, message = "Skipped thumbnail upload (missing token, videoId, or file).")
+        }
+        if (isCancelled()) {
+            return@withContext YouTubeUploadResult(success = false, message = "Upload cancelled")
+        }
+        val mimeType = if (imageFile.name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
+        val bytes = runCatching { imageFile.readBytes() }.getOrElse {
+            return@withContext YouTubeUploadResult(success = false, message = "Failed to read thumbnail image.")
+        }
+        val request = Request.Builder()
+            .url("https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=$cleanVideoId&uploadType=media")
+            .header("Authorization", "Bearer $cleanToken")
+            .post(bytes.toRequestBody(mimeType.toMediaType()))
+            .build()
+
+        val call = client.newCall(request)
+        onRegisterCall(call)
+        return@withContext try {
+            call.execute().use { resp ->
+                if (resp.isSuccessful) {
+                    YouTubeUploadResult(
+                        success = true,
+                        videoId = cleanVideoId,
+                        videoUrl = "https://youtube.com/shorts/$cleanVideoId",
+                        message = "Custom 9:16 Thumbnail attached!"
+                    )
+                } else {
+                    YouTubeUploadResult(
+                        success = false,
+                        videoId = cleanVideoId,
+                        message = "Video uploaded, thumbnail returned HTTP ${resp.code}"
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            YouTubeUploadResult(
+                success = false,
+                videoId = cleanVideoId,
+                message = "Video uploaded, thumbnail failed: ${e.localizedMessage ?: "Network error"}"
+            )
+        } finally {
+            onRegisterCall(null)
         }
     }
 }

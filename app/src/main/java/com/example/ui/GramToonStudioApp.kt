@@ -1,12 +1,15 @@
 package com.example.ui
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -34,8 +38,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.FlightTakeoff
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.ViewTimeline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -53,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,9 +88,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.model.CinemaCameraAngle
+import com.example.model.StageRenderMode
 import com.example.ui.theme.MarigoldPrimary
 import com.example.ui.theme.PeacockTeal
 import com.example.ui.theme.StudioObsidian
+import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
 import com.example.viewmodel.InputMode
@@ -110,6 +121,19 @@ fun GramToonStudioApp(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             viewModel.clearToast()
+        }
+    }
+
+    val keepScreenOn = state.exportState.isExporting || state.isDirectUploadingToYouTube
+    DisposableEffect(keepScreenOn, context) {
+        val window = (context as? Activity)?.window
+        if (keepScreenOn && window != null) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (window != null) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
         }
     }
 
@@ -181,6 +205,20 @@ fun GramToonStudioApp(
         }
     }
 
+    val villagePackJsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val fileName = resolveFileName(context, uri) ?: "phulera_3d_village_pack.json"
+            val raw = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                viewModel.importVillagePackJson(raw, fileName)
+            } else {
+                viewModel.notifyToast("Could not read $fileName")
+            }
+        }
+    }
+
     val youtubeVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val fileName = resolveFileName(context, uri) ?: "episode_video.mp4"
@@ -224,6 +262,7 @@ fun GramToonStudioApp(
             .background(StudioObsidian)
     ) {
         val isExpandedStudio = maxWidth >= 840.dp
+        val useCompactModeLabels = maxWidth < 680.dp
 
         Scaffold(
             containerColor = StudioObsidian,
@@ -273,7 +312,8 @@ fun GramToonStudioApp(
                                     text = "Deshi Katha Studio",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = if (state.episode.scenes.isEmpty()) {
@@ -290,11 +330,27 @@ fun GramToonStudioApp(
                         }
                     },
                     actions = {
-                        OpenRouterReadyStatusBadge(
-                            isReady = state.isOpenRouterReady,
-                            onClick = viewModel::openAiDirectorSettings,
-                            modifier = Modifier.padding(end = 10.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            if (state.stageRenderMode == StageRenderMode.HYBRID_3D) {
+                                CinemaCamAnglePill(
+                                    angle = state.activeCinemaCameraAngle,
+                                    compact = useCompactModeLabels
+                                )
+                            }
+                            StageRenderModePillToggle(
+                                activeMode = state.stageRenderMode,
+                                onSelectMode = viewModel::setStageRenderMode,
+                                compactLabels = useCompactModeLabels
+                            )
+                            OpenRouterReadyStatusBadge(
+                                isReady = state.isOpenRouterReady,
+                                onClick = viewModel::openAiDirectorSettings
+                            )
+                        }
                     }
                 )
             },
@@ -337,6 +393,21 @@ fun GramToonStudioApp(
                 }
             }
         ) { innerPadding ->
+            val phuleraEditorCallbacks = remember(viewModel) {
+                PhuleraEditorCallbacks(
+                    onBeginEditorDrag = viewModel::beginEditorDragSnapshot,
+                    onUndoSceneEdit = viewModel::undoLastSceneEdit,
+                    onResizeEditorActor = viewModel::resizeSelectedEditorActor,
+                    onToggleEditorActorSitStand = viewModel::toggleSelectedEditorActorSitStand,
+                    onSetEditorActorAttire = viewModel::setSelectedEditorActorAttire,
+                    onSetEditorActorGesture = viewModel::setSelectedEditorActorGesture,
+                    onSelectEditorProp = viewModel::selectEditorProp,
+                    onMoveEditorProp = viewModel::moveEditorProp,
+                    onAddEditorProp = viewModel::addEditorProp,
+                    onResizeEditorProp = viewModel::resizeSelectedEditorProp,
+                    onDeleteEditorProp = viewModel::deleteSelectedEditorProp
+                )
+            }
             if (isExpandedStudio) {
                 // 3-Pane Creator Studio Layout for Tablets / Foldables / Landscape
                 Row(
@@ -392,6 +463,8 @@ fun GramToonStudioApp(
                             },
                             onClearIntroMusic = viewModel::clearIntroMusic,
                             onPreviewIntro = viewModel::previewIntroFromStart,
+                            onToggleBrandedOutro = viewModel::toggleIncludeBrandedOutro,
+                            onPreviewBrandedOutro = viewModel::previewBrandedOutro,
                             onUpdateFullBuildScript = viewModel::updateFullBuildScript,
                             onClearBuildScript = viewModel::clearFullBuildScript,
                             onPickProductionDirectorJson = {
@@ -406,7 +479,19 @@ fun GramToonStudioApp(
                             onToggleAuditExpanded = viewModel::toggleAuditChecklistExpanded,
                             onToggleAuditSuggestion = viewModel::toggleAuditSuggestionSelection,
                             onApplySelectedSuggestions = viewModel::applySelectedAuditSuggestions,
-                            onResetToOriginalJson = viewModel::resetToOriginalJson
+                            onResetToOriginalJson = viewModel::resetToOriginalJson,
+                            onClearProjectNewEpisode = viewModel::clearProjectForNewEpisode,
+                            onToggleViralFxMaster = viewModel::toggleViralFxMaster,
+                            onToggleBreakingNewsTicker = viewModel::toggleBreakingNewsTicker,
+                            onToggleNoticeBoardShoutouts = viewModel::toggleNoticeBoardShoutouts,
+                            onToggleEasterEggs = viewModel::toggleEasterEggs,
+                            onUpdateViewerShoutouts = viewModel::updateViewerShoutouts,
+                            onRenderAndSchedule7PmUpload = viewModel::renderAndSchedule7PmUpload,
+                            onLoadLatestEpisodeFromDrive = viewModel::loadLatestEpisodeFromDrive,
+                            onUpdateDriveClientIdAndSync = viewModel::updateDriveSyncWebhookUrl,
+                            onPublishAllInOne = viewModel::publishFullEpisodeAndThreeShorts,
+                            onCancelAllInOneQueue = viewModel::cancelAllInOnePublishQueue,
+                            onOpenYouTubeUrl = ::openYouTubeUrl
                         )
                     }
 
@@ -428,7 +513,16 @@ fun GramToonStudioApp(
                             },
                             onSeek = viewModel::seekToMs,
                             onToggleSfx = viewModel::toggleSfx,
-                            onToggleSubtitles = viewModel::toggleSubtitles
+                            onToggleSubtitles = viewModel::toggleSubtitles,
+                            onToggleStageAspect = viewModel::toggleStageAspectPreset,
+                            onToggleSceneEditMode = viewModel::toggleSceneEditMode,
+                            onSelectEditorActor = viewModel::selectEditorActor,
+                            onMoveEditorActor = viewModel::moveEditorActor,
+                            onAddEditorCharacter = viewModel::addEditorCharacter,
+                            onFlipEditorActorFacing = viewModel::flipSelectedEditorActorFacing,
+                            onRemoveEditorActor = viewModel::removeSelectedEditorActor,
+                            onResetEditorAutoLayout = viewModel::resetEditorAutoLayout,
+                            phuleraCallbacks = phuleraEditorCallbacks
                         )
                         Column(
                             modifier = Modifier
@@ -452,13 +546,20 @@ fun GramToonStudioApp(
                                 onSelectRenderQuality = viewModel::setRenderQuality,
                                 onFastRenderVideo = viewModel::fastRenderVideo,
                                 onDirectUploadToYouTube = viewModel::uploadDirectlyToYouTube,
+                                onCancelUpload = viewModel::cancelYouTubeUpload,
                                 onPickVideoFileForYouTube = {
                                     youtubeVideoPicker.launch(arrayOf("video/mp4", "video/webm", "video/*"))
                                 },
                                 onOpenYouTubeUrl = ::openYouTubeUrl,
                                 onCancelExport = viewModel::cancelExportVideo,
                                 onShareExportedFile = { file -> shareFile(file, "video/mp4", "Share Desi Katha MP4") },
-                                onClearUploadedAudio = viewModel::clearUploadedAudio
+                                onClearUploadedAudio = viewModel::clearUploadedAudio,
+                                onExport30sShort = viewModel::export30sShort,
+                                onUploadShortToYouTube = viewModel::renderAndUploadShortToYouTube,
+                                onWatchShortPreview = viewModel::openShortPreview,
+                                onSaveShortThumbnail = viewModel::saveShortThumbnailToGallery,
+                                onUploadShortWithThumbnail = viewModel::uploadAutoShortWithThumbnail,
+                                onSelectShortPublishSlot = viewModel::setShortPublishSlot
                             )
                             VisualTimelinePanel(
                                 state = state,
@@ -535,7 +636,18 @@ fun GramToonStudioApp(
                                         val file = viewModel.exportLearnedAssetsLibraryFile()
                                         shareFile(file, "application/json", "Export GramToon Learned Assets")
                                     }
-                                }
+                                },
+                                onToggleAutoBuildOnJsonLoad = viewModel::toggleAutoBuildOnJsonLoad,
+                                onAutoBuildMissingAssets = viewModel::autoBuildMissingAssetsNow,
+                                onRegenerateAssetWithAi = viewModel::regenerateAssetWithAi,
+                                onOverrideCustomAsset = { assetId, categoryTag ->
+                                    viewModel.prepareCustomOverrideUpload(assetId, categoryTag)
+                                    customAssetPicker.launch(arrayOf("image/png", "image/svg+xml", "image/*"))
+                                },
+                                onImportVillagePackJson = {
+                                    villagePackJsonPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                                onClearVillagePack = viewModel::clearVillagePack
                             )
                         } else {
                             YouTubeDashboardPanel(
@@ -544,8 +656,8 @@ fun GramToonStudioApp(
                                 onRegenerateThumbnail = viewModel::regenerateThumbnail,
                                 onSaveShareThumbnail = {
                                     scope.launch {
-                                        val file = viewModel.saveThumbnailToFile()
-                                        if (file != null) shareFile(file, "image/png", "Share YouTube Thumbnail")
+                                        val file = viewModel.saveThumbnailToFile(saveToGallery = true)
+                                        if (file != null) shareFile(file, "image/jpeg", "Share YouTube Thumbnail")
                                     }
                                 },
                                 onUpdateEpisodeMainTitle = viewModel::updateYouTubeEpisodeMainTitle,
@@ -557,7 +669,16 @@ fun GramToonStudioApp(
                                     clipboardManager.setText(AnnotatedString(text))
                                     viewModel.notifyToast("Copied $label!")
                                 },
-                                onUpdateThumbnailHook = viewModel::updateThumbnailHook,
+                                onUpdateThumbnailHook = viewModel::updateThumbnailTitle,
+                                onUpdateThumbnailSubtext = viewModel::updateThumbnailSubtext,
+                                onUpdateMakeWebhookUrl = viewModel::updateMakeWebhookUrl,
+                                onLockMakeWebhook = viewModel::lockMakeWebhookConnection,
+                                onEditMakeWebhook = viewModel::unlockMakeWebhookForEdit,
+                                onUpdateCloudinaryCloudName = viewModel::updateCloudinaryCloudName,
+                                onUpdateCloudinaryUploadPreset = viewModel::updateCloudinaryUploadPreset,
+                                onLockCloudinary = viewModel::lockCloudinaryConfig,
+                                onEditCloudinary = viewModel::unlockCloudinaryForEdit,
+                                onUpdateMakeVideoFileUrl = viewModel::updateMakeVideoFileUrl,
                                 onUpdateClientId = viewModel::updateOAuthClientId,
                                 onUpdateAccessToken = viewModel::updateOAuthAccessToken,
                                 onSignInWithGoogle = viewModel::signInWithGoogleForYouTube,
@@ -568,7 +689,28 @@ fun GramToonStudioApp(
                                 onOpenYouTubeUrl = ::openYouTubeUrl,
                                 onSelectPrivacy = viewModel::setSelectedPrivacy,
                                 onUpdateScheduleIso = viewModel::updateScheduleIso,
-                                onQueueUpload = { viewModel.queueAndRunYouTubeUpload() }
+                                onQueueUpload = { viewModel.queueAndRunYouTubeUpload() },
+                                onCancelUpload = viewModel::cancelYouTubeUpload,
+                                onToggleBrandedOutro = viewModel::toggleIncludeBrandedOutro,
+                                onRetryYouTubeUpload = viewModel::retryMakeYouTubeUpload,
+                                onDownloadLastRenderedVideo = {
+                                    scope.launch {
+                                        val (file, savedPath) = viewModel.downloadLastRenderedVideo()
+                                        if (savedPath == null && file != null) {
+                                            shareFile(file, "video/mp4", "Save Desi Katha MP4")
+                                        }
+                                    }
+                                },
+                                onWatchShortPreview = viewModel::openShortPreview,
+                                onSaveShortThumbnail = viewModel::saveShortThumbnailToGallery,
+                                onUploadShortWithThumbnail = viewModel::uploadAutoShortWithThumbnail,
+                                onSelectDailyPublishMode = viewModel::selectDailyPublishMode,
+                                onRenderAndSchedule7PmUpload = viewModel::renderAndSchedule7PmUpload,
+                                onSelectShortPublishSlot = viewModel::setShortPublishSlot,
+                                onPublishAllInOne = viewModel::publishFullEpisodeAndThreeShorts,
+                                onCancelAllInOneQueue = viewModel::cancelAllInOnePublishQueue,
+                                onToggleInstagramReels = viewModel::setAlsoPostShortsToInstagramReels,
+                                onRegenerateViralSeoTags = viewModel::regenerateViralSeoTags
                             )
                         }
                     }
@@ -593,7 +735,16 @@ fun GramToonStudioApp(
                         },
                         onSeek = viewModel::seekToMs,
                         onToggleSfx = viewModel::toggleSfx,
-                        onToggleSubtitles = viewModel::toggleSubtitles
+                        onToggleSubtitles = viewModel::toggleSubtitles,
+                        onToggleStageAspect = viewModel::toggleStageAspectPreset,
+                        onToggleSceneEditMode = viewModel::toggleSceneEditMode,
+                        onSelectEditorActor = viewModel::selectEditorActor,
+                        onMoveEditorActor = viewModel::moveEditorActor,
+                        onAddEditorCharacter = viewModel::addEditorCharacter,
+                        onFlipEditorActorFacing = viewModel::flipSelectedEditorActorFacing,
+                        onRemoveEditorActor = viewModel::removeSelectedEditorActor,
+                        onResetEditorAutoLayout = viewModel::resetEditorAutoLayout,
+                        phuleraCallbacks = phuleraEditorCallbacks
                     )
 
                     Column(
@@ -646,6 +797,8 @@ fun GramToonStudioApp(
                                     },
                                     onClearIntroMusic = viewModel::clearIntroMusic,
                                     onPreviewIntro = viewModel::previewIntroFromStart,
+                                    onToggleBrandedOutro = viewModel::toggleIncludeBrandedOutro,
+                                    onPreviewBrandedOutro = viewModel::previewBrandedOutro,
                                     onUpdateFullBuildScript = viewModel::updateFullBuildScript,
                                     onClearBuildScript = viewModel::clearFullBuildScript,
                                     onPickProductionDirectorJson = {
@@ -660,7 +813,20 @@ fun GramToonStudioApp(
                                     onToggleAuditExpanded = viewModel::toggleAuditChecklistExpanded,
                                     onToggleAuditSuggestion = viewModel::toggleAuditSuggestionSelection,
                                     onApplySelectedSuggestions = viewModel::applySelectedAuditSuggestions,
-                                    onResetToOriginalJson = viewModel::resetToOriginalJson
+                                    onResetToOriginalJson = viewModel::resetToOriginalJson,
+                                    onClearProjectNewEpisode = viewModel::clearProjectForNewEpisode,
+                                    onToggleViralFxMaster = viewModel::toggleViralFxMaster,
+                                    onToggleBreakingNewsTicker = viewModel::toggleBreakingNewsTicker,
+                                    onToggleNoticeBoardShoutouts = viewModel::toggleNoticeBoardShoutouts,
+                                    onToggleEasterEggs = viewModel::toggleEasterEggs,
+                                    onUpdateViewerShoutouts = viewModel::updateViewerShoutouts,
+                                    onRenderAndSchedule7PmUpload = viewModel::renderAndSchedule7PmUpload,
+                                    onLoadLatestEpisodeFromDrive = viewModel::loadLatestEpisodeFromDrive,
+                                    onUpdateDriveClientIdAndSync = viewModel::updateDriveSyncWebhookUrl,
+                                    onPublishAllInOne = viewModel::publishFullEpisodeAndThreeShorts,
+                                    onCancelAllInOneQueue = viewModel::cancelAllInOnePublishQueue,
+                                    onOpenYouTubeUrl = ::openYouTubeUrl,
+                                    onToggleInstagramReels = viewModel::setAlsoPostShortsToInstagramReels
                                 )
                                 StageActionsAndFxPanel(
                                     state = state,
@@ -676,13 +842,21 @@ fun GramToonStudioApp(
                                     onSelectRenderQuality = viewModel::setRenderQuality,
                                     onFastRenderVideo = viewModel::fastRenderVideo,
                                     onDirectUploadToYouTube = viewModel::uploadDirectlyToYouTube,
+                                    onCancelUpload = viewModel::cancelYouTubeUpload,
                                     onPickVideoFileForYouTube = {
                                         youtubeVideoPicker.launch(arrayOf("video/mp4", "video/webm", "video/*"))
                                     },
                                     onOpenYouTubeUrl = ::openYouTubeUrl,
                                     onCancelExport = viewModel::cancelExportVideo,
                                     onShareExportedFile = { file -> shareFile(file, "video/mp4", "Share Desi Katha MP4") },
-                                    onClearUploadedAudio = viewModel::clearUploadedAudio
+                                    onClearUploadedAudio = viewModel::clearUploadedAudio,
+                                    onExport30sShort = viewModel::export30sShort,
+                                    onUploadShortToYouTube = viewModel::renderAndUploadShortToYouTube,
+                                    onWatchShortPreview = viewModel::openShortPreview,
+                                    onSaveShortThumbnail = viewModel::saveShortThumbnailToGallery,
+                                    onUploadShortWithThumbnail = viewModel::uploadAutoShortWithThumbnail,
+                                    onSelectShortPublishSlot = viewModel::setShortPublishSlot,
+                                    onToggleInstagramReels = viewModel::setAlsoPostShortsToInstagramReels
                                 )
                             }
                             StudioTab.TIMELINE -> Column(
@@ -702,13 +876,21 @@ fun GramToonStudioApp(
                                     onSelectRenderQuality = viewModel::setRenderQuality,
                                     onFastRenderVideo = viewModel::fastRenderVideo,
                                     onDirectUploadToYouTube = viewModel::uploadDirectlyToYouTube,
+                                    onCancelUpload = viewModel::cancelYouTubeUpload,
                                     onPickVideoFileForYouTube = {
                                         youtubeVideoPicker.launch(arrayOf("video/mp4", "video/webm", "video/*"))
                                     },
                                     onOpenYouTubeUrl = ::openYouTubeUrl,
                                     onCancelExport = viewModel::cancelExportVideo,
                                     onShareExportedFile = { file -> shareFile(file, "video/mp4", "Share Desi Katha MP4") },
-                                    onClearUploadedAudio = viewModel::clearUploadedAudio
+                                    onClearUploadedAudio = viewModel::clearUploadedAudio,
+                                    onExport30sShort = viewModel::export30sShort,
+                                    onUploadShortToYouTube = viewModel::renderAndUploadShortToYouTube,
+                                    onWatchShortPreview = viewModel::openShortPreview,
+                                    onSaveShortThumbnail = viewModel::saveShortThumbnailToGallery,
+                                    onUploadShortWithThumbnail = viewModel::uploadAutoShortWithThumbnail,
+                                    onSelectShortPublishSlot = viewModel::setShortPublishSlot,
+                                    onToggleInstagramReels = viewModel::setAlsoPostShortsToInstagramReels
                                 )
                                 VisualTimelinePanel(
                                     state = state,
@@ -758,7 +940,18 @@ fun GramToonStudioApp(
                                         val file = viewModel.exportLearnedAssetsLibraryFile()
                                         shareFile(file, "application/json", "Export Desi Katha Learned Assets")
                                     }
-                                }
+                                },
+                                onToggleAutoBuildOnJsonLoad = viewModel::toggleAutoBuildOnJsonLoad,
+                                onAutoBuildMissingAssets = viewModel::autoBuildMissingAssetsNow,
+                                onRegenerateAssetWithAi = viewModel::regenerateAssetWithAi,
+                                onOverrideCustomAsset = { assetId, categoryTag ->
+                                    viewModel.prepareCustomOverrideUpload(assetId, categoryTag)
+                                    customAssetPicker.launch(arrayOf("image/png", "image/svg+xml", "image/*"))
+                                },
+                                onImportVillagePackJson = {
+                                    villagePackJsonPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                                onClearVillagePack = viewModel::clearVillagePack
                             )
                             StudioTab.YOUTUBE -> YouTubeDashboardPanel(
                                 state = state,
@@ -766,8 +959,8 @@ fun GramToonStudioApp(
                                 onRegenerateThumbnail = viewModel::regenerateThumbnail,
                                 onSaveShareThumbnail = {
                                     scope.launch {
-                                        val file = viewModel.saveThumbnailToFile()
-                                        if (file != null) shareFile(file, "image/png", "Share YouTube Thumbnail")
+                                        val file = viewModel.saveThumbnailToFile(saveToGallery = true)
+                                        if (file != null) shareFile(file, "image/jpeg", "Share YouTube Thumbnail")
                                     }
                                 },
                                 onUpdateEpisodeMainTitle = viewModel::updateYouTubeEpisodeMainTitle,
@@ -779,7 +972,16 @@ fun GramToonStudioApp(
                                     clipboardManager.setText(AnnotatedString(text))
                                     viewModel.notifyToast("Copied $label!")
                                 },
-                                onUpdateThumbnailHook = viewModel::updateThumbnailHook,
+                                onUpdateThumbnailHook = viewModel::updateThumbnailTitle,
+                                onUpdateThumbnailSubtext = viewModel::updateThumbnailSubtext,
+                                onUpdateMakeWebhookUrl = viewModel::updateMakeWebhookUrl,
+                                onLockMakeWebhook = viewModel::lockMakeWebhookConnection,
+                                onEditMakeWebhook = viewModel::unlockMakeWebhookForEdit,
+                                onUpdateCloudinaryCloudName = viewModel::updateCloudinaryCloudName,
+                                onUpdateCloudinaryUploadPreset = viewModel::updateCloudinaryUploadPreset,
+                                onLockCloudinary = viewModel::lockCloudinaryConfig,
+                                onEditCloudinary = viewModel::unlockCloudinaryForEdit,
+                                onUpdateMakeVideoFileUrl = viewModel::updateMakeVideoFileUrl,
                                 onUpdateClientId = viewModel::updateOAuthClientId,
                                 onUpdateAccessToken = viewModel::updateOAuthAccessToken,
                                 onSignInWithGoogle = viewModel::signInWithGoogleForYouTube,
@@ -790,7 +992,28 @@ fun GramToonStudioApp(
                                 onOpenYouTubeUrl = ::openYouTubeUrl,
                                 onSelectPrivacy = viewModel::setSelectedPrivacy,
                                 onUpdateScheduleIso = viewModel::updateScheduleIso,
-                                onQueueUpload = { viewModel.queueAndRunYouTubeUpload() }
+                                onQueueUpload = { viewModel.queueAndRunYouTubeUpload() },
+                                onCancelUpload = viewModel::cancelYouTubeUpload,
+                                onToggleBrandedOutro = viewModel::toggleIncludeBrandedOutro,
+                                onRetryYouTubeUpload = viewModel::retryMakeYouTubeUpload,
+                                onDownloadLastRenderedVideo = {
+                                    scope.launch {
+                                        val (file, savedPath) = viewModel.downloadLastRenderedVideo()
+                                        if (savedPath == null && file != null) {
+                                            shareFile(file, "video/mp4", "Save Desi Katha MP4")
+                                        }
+                                    }
+                                },
+                                onWatchShortPreview = viewModel::openShortPreview,
+                                onSaveShortThumbnail = viewModel::saveShortThumbnailToGallery,
+                                onUploadShortWithThumbnail = viewModel::uploadAutoShortWithThumbnail,
+                                onSelectDailyPublishMode = viewModel::selectDailyPublishMode,
+                                onRenderAndSchedule7PmUpload = viewModel::renderAndSchedule7PmUpload,
+                                onSelectShortPublishSlot = viewModel::setShortPublishSlot,
+                                onPublishAllInOne = viewModel::publishFullEpisodeAndThreeShorts,
+                                onCancelAllInOneQueue = viewModel::cancelAllInOnePublishQueue,
+                                onToggleInstagramReels = viewModel::setAlsoPostShortsToInstagramReels,
+                                onRegenerateViralSeoTags = viewModel::regenerateViralSeoTags
                             )
                         }
 
@@ -806,6 +1029,138 @@ fun GramToonStudioApp(
                 onDismiss = viewModel::closeAiDirectorSettings,
                 onSaveKey = viewModel::saveOpenRouterApiKey,
                 onClearKey = viewModel::clearOpenRouterApiKey
+            )
+        }
+
+        val previewingClip = state.previewingShortClip
+        if (previewingClip != null) {
+            ShortClipPreviewDialog(
+                state = state,
+                clip = previewingClip,
+                cameraFxEngine = viewModel.cameraFxEngine,
+                onPlayPause = viewModel::togglePlayPause,
+                onSeekLocalMs = viewModel::seekShortPreview,
+                onSaveShortThumbnail = viewModel::saveShortThumbnailToGallery,
+                onUploadShortWithThumbnail = viewModel::uploadAutoShortWithThumbnail,
+                onOpenYouTubeUrl = ::openYouTubeUrl,
+                onDismiss = viewModel::closeShortPreview
+            )
+        }
+    }
+}
+
+@Composable
+private fun StageRenderModePillToggle(
+    activeMode: StageRenderMode,
+    onSelectMode: (StageRenderMode) -> Unit,
+    compactLabels: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = StudioSurfaceElevated,
+        border = BorderStroke(1.dp, StudioOutline),
+        modifier = modifier.testTag("stage_render_mode_selector")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(2.dp)
+        ) {
+            StageRenderMode.entries.forEach { mode ->
+                val isSelected = activeMode == mode
+                val tag = if (mode == StageRenderMode.HYBRID_3D) {
+                    "stage_mode_hybrid_3d"
+                } else {
+                    "stage_mode_classic_2d"
+                }
+                val accentColor = if (mode == StageRenderMode.HYBRID_3D) {
+                    PeacockTeal
+                } else {
+                    MarigoldPrimary
+                }
+                Surface(
+                    onClick = { onSelectMode(mode) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isSelected) accentColor.copy(alpha = 0.18f) else Color.Transparent,
+                    border = if (isSelected) {
+                        BorderStroke(1.dp, accentColor.copy(alpha = 0.75f))
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag(tag)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = if (compactLabels) 7.dp else 10.dp)
+                    ) {
+                        if (mode == StageRenderMode.HYBRID_3D) {
+                            Icon(
+                                imageVector = Icons.Default.ViewInAr,
+                                contentDescription = null,
+                                tint = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Text(
+                            text = if (compactLabels) mode.shortLabel else mode.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CinemaCamAnglePill(
+    angle: CinemaCameraAngle,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val accent = when (angle) {
+        CinemaCameraAngle.DRONE_ESTABLISHING -> PeacockTeal
+        CinemaCameraAngle.LOW_ANGLE_DRAMA -> MarigoldPrimary
+        CinemaCameraAngle.HIGH_ANGLE_CHAOS -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.secondary
+    }
+    val icon = if (angle == CinemaCameraAngle.DRONE_ESTABLISHING) {
+        Icons.Default.FlightTakeoff
+    } else {
+        Icons.Default.Videocam
+    }
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = StudioSurfaceElevated,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        modifier = modifier.testTag("cinema_cam_angle_pill")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 7.dp else 9.dp, vertical = 5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = "Active camera angle: ${angle.label}",
+                tint = accent,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = if (compact) angle.shortLabel else angle.label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

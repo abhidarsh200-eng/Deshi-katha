@@ -29,8 +29,10 @@ import com.example.model.YouTubeMetadata
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -51,6 +53,7 @@ class AudioAndLipSyncEngine(private val context: Context) {
     private var ttsReady = false
     private var voiceoverPlayer: MediaPlayer? = null
     private var introMusicPlayer: MediaPlayer? = null
+    private var outroMusicPlayer: MediaPlayer? = null
     @Volatile
     private var voiceoverCompleted: Boolean = false
     private val sfxScope = CoroutineScope(Dispatchers.IO)
@@ -383,6 +386,187 @@ class AudioAndLipSyncEngine(private val context: Context) {
     }
 
     /**
+     * Prepares a 5.0-second 48kHz Stereo WAV clip (`outro_music_clip.wav`) with smooth 0.4s fade-in and
+     * 0.8s fade-out for automatic Outro playback & MP4 export.
+     * Uses the loaded episode track's 0.0s..5.0s opening if it contains musical audio (not speech dialogue),
+     * otherwise cleanly falls back to the loaded/default Intro Theme Music.
+     */
+    suspend fun prepareOutroMusicClipWav(
+        voiceoverPath: String?,
+        lipSyncAnalysis: AudioLipSyncAnalysis?,
+        introMusicPath: String?
+    ): String = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "intro_music").apply { mkdirs() }
+        val outWav = File(dir, "outro_music_clip.wav")
+
+        val fallbackMusicPath = introMusicPath
+            ?.takeIf { it.isNotBlank() && File(it).exists() && File(it).length() > 44L }
+            ?: ensureDefaultIntroThemeFile().second
+
+        val voiceFile = voiceoverPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+        val shouldTryVoiceOpening = if (voiceFile != null && voiceFile.exists() && voiceFile.length() > 1024L) {
+            if (lipSyncAnalysis != null && lipSyncAnalysis.rmsLevels.isNotEmpty()) {
+                val stepMs = lipSyncAnalysis.frameStepMs.coerceAtLeast(10)
+                val maxIdx = (2500 / stepMs).coerceIn(0, lipSyncAnalysis.rmsLevels.lastIndex)
+                val windowSize = (maxIdx + 1).coerceAtLeast(1)
+                var voicedCount = 0
+                var activeEnergyCount = 0
+                for (i in 0..maxIdx) {
+                    val rms = lipSyncAnalysis.rmsLevels[i]
+                    val f0 = lipSyncAnalysis.pitchHzLevels.getOrElse(i) { 0f }
+                    if (rms >= lipSyncAnalysis.silenceThreshold * 1.15f) {
+                        activeEnergyCount++
+                        if (f0 in 75f..360f) voicedCount++
+                    }
+                }
+                val speechRatio = voicedCount.toFloat() / windowSize.toFloat()
+                // Only use episode opening if it has audible signal AND isn't immediate spoken dialogue
+                activeEnergyCount >= 6 && speechRatio < 0.25f
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+
+        val targetRate = 48_000
+        val clipMaxFrames = 5L * targetRate // 5.0 seconds = 240,000 stereo frames
+        val bytesPerStereoFrame = 4
+
+        fun decodeSliceToBytes(srcPath: String): Pair<ByteArray, Int>? {
+            val tempPcm = File.createTempFile("outro_slice_", ".pcm", dir)
+            return try {
+                var decodedFrames = 0L
+                RandomAccessFile(tempPcm, "rw").use { raf ->
+                    raf.setLength(clipMaxFrames * bytesPerStereoFrame)
+                    decodedFrames = VideoExporter.decodeAudioToPcm48kStereoFile(
+                        srcPath = srcPath,
+                        destRaf = raf,
+                        destStartFrame = 0L,
+                        maxDestFrames = clipMaxFrames
+                    )
+                }
+                val usableFrames = decodedFrames.toInt().coerceIn(0, clipMaxFrames.toInt())
+                if (usableFrames < targetRate / 2) return null
+                val rawBytes = ByteArray(usableFrames * bytesPerStereoFrame)
+                RandomAccessFile(tempPcm, "r").use { raf ->
+                    raf.readFully(rawBytes)
+                }
+                val bb = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+                // Verify opening 2.5s actually has audible non-silent signal
+                val checkFrames = minOf(usableFrames, (2.5f * targetRate).toInt())
+                var peak = 0
+                var i = 0
+                while (i < checkFrames) {
+                    val l = abs(bb.getShort(i * 4).toInt())
+                    val r = abs(bb.getShort(i * 4 + 2).toInt())
+                    if (l > peak) peak = l
+                    if (r > peak) peak = r
+                    i += 8
+                }
+                if (peak < 260) null else rawBytes to usableFrames
+            } catch (e: Exception) {
+                Log.w(TAG, "Outro slice decode failed for $srcPath", e)
+                null
+            } finally {
+                runCatching { tempPcm.delete() }
+            }
+        }
+
+        val chosenSlice = (if (shouldTryVoiceOpening) decodeSliceToBytes(voiceFile!!.absolutePath) else null)
+            ?: decodeSliceToBytes(fallbackMusicPath)
+
+        if (chosenSlice != null) {
+            val (rawBytes, frameCount) = chosenSlice
+            val bb = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+            val fadeInFrames = (0.4f * targetRate).toInt().coerceAtLeast(1)
+            val fadeOutFrames = (0.8f * targetRate).toInt().coerceAtLeast(1)
+
+            for (f in 0 until frameCount) {
+                val gainIn = if (f < fadeInFrames) f.toFloat() / fadeInFrames.toFloat() else 1f
+                val framesFromEnd = frameCount - 1 - f
+                val gainOut = if (framesFromEnd < fadeOutFrames) framesFromEnd.toFloat() / fadeOutFrames.toFloat() else 1f
+                val env = minOf(gainIn, gainOut).coerceIn(0f, 1f) * 0.92f
+                val off = f * 4
+                val l = (bb.getShort(off).toInt() * env).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                val r = (bb.getShort(off + 2).toInt() * env).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                bb.putShort(off, l)
+                bb.putShort(off + 2, r)
+            }
+            writePcm16StereoWav(outWav, rawBytes, targetRate)
+        } else {
+            // Ultimate safety fallback: copy fallbackMusicPath if PCM decode somehow failed
+            File(fallbackMusicPath).copyTo(outWav, overwrite = true)
+        }
+        outWav.absolutePath
+    }
+
+    private fun writePcm16StereoWav(outFile: File, pcmStereoBytes: ByteArray, sampleRate: Int) {
+        val dataSize = pcmStereoBytes.size
+        val byteRate = sampleRate * 4
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + dataSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1) // PCM
+            putShort(2) // Stereo
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(4) // Block align (2 channels * 2 bytes)
+            putShort(16) // Bits per sample
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSize)
+        }
+        FileOutputStream(outFile).use { fos ->
+            fos.write(header.array())
+            fos.write(pcmStereoBytes)
+        }
+    }
+
+    fun playOutroMusic(localFilePath: String, seekMs: Int = 0, initialVolume: Float = 0.9f) {
+        stopOutroMusic()
+        val file = File(localFilePath)
+        if (!file.exists() || file.length() == 0L) return
+        try {
+            val vol = initialVolume.coerceIn(0f, 1f)
+            outroMusicPlayer = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                setDataSource(file.absolutePath)
+                setVolume(vol, vol)
+                setOnCompletionListener {
+                    stopOutroMusic()
+                }
+                prepare()
+                if (seekMs in 0 until duration) {
+                    seekTo(seekMs)
+                }
+                start()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Outro music playback failed", e)
+        }
+    }
+
+    fun isOutroMusicPlaying(): Boolean {
+        return runCatching { outroMusicPlayer?.isPlaying == true }.getOrDefault(false)
+    }
+
+    fun stopOutroMusic() {
+        runCatching {
+            outroMusicPlayer?.stop()
+            outroMusicPlayer?.release()
+            outroMusicPlayer = null
+        }
+    }
+
+    /**
      * Imports a user-provided `gramtoon_comedy_sfx_camera_fx_bundle.zip` directly into app storage,
      * unpacking all WAV SFX files, `camera_fx/camera_fx_presets.json`, and `bundle_manifest.json`.
      */
@@ -467,15 +651,9 @@ class AudioAndLipSyncEngine(private val context: Context) {
             }
         }
 
-        val bytes = if (localFile.length() <= 18L * 1024L * 1024L) {
-            runCatching { localFile.readBytes() }.getOrDefault(ByteArray(0))
-        } else {
-            ByteArray(0)
-        }
-
         val analysis = analyzeAudioFileToLipSync(localFile.absolutePath, durationMs)
         val envelopeBars = downsampleRmsToWaveform(analysis.rmsLevels, barCount = 96)
-            .ifEmpty { computeAmplitudeEnvelope(bytes, barCount = 96) }
+            .ifEmpty { computeAmplitudeEnvelope(ByteArray(0), barCount = 96) }
 
         val track = VoiceoverTrack(
             uriString = Uri.fromFile(localFile).toString(),
@@ -488,7 +666,7 @@ class AudioAndLipSyncEngine(private val context: Context) {
             localAudioFilePath = localFile.absolutePath,
             lipSyncAnalysis = analysis
         )
-        return track to bytes
+        return track to ByteArray(0)
     }
 
     private fun extractAudioFromMp4Video(uri: Uri, originalFileName: String): Pair<VoiceoverTrack, ByteArray> {
@@ -595,17 +773,11 @@ class AudioAndLipSyncEngine(private val context: Context) {
         }
 
         val finalDurationMs = durationMs.coerceAtLeast(2000L)
-        // Avoid OOM on very large MP4 files by reading up to 18MB for optional Gemini inline upload
-        val extractedBytes = if (usableFile.length() <= 18L * 1024L * 1024L) {
-            usableFile.readBytes()
-        } else {
-            ByteArray(0)
-        }
 
-        // Run real decoded PCM 256-sample RMS + spectral pitch analyzer!
+        // Run real decoded PCM 256-sample RMS + spectral pitch analyzer directly from disk (0MB heap spike!)
         val analysis = analyzeAudioFileToLipSync(usableFile.absolutePath, finalDurationMs)
         val envelope = downsampleRmsToWaveform(analysis.rmsLevels, barCount = 96)
-            .ifEmpty { computeAmplitudeEnvelope(extractedBytes, barCount = 96) }
+            .ifEmpty { computeAmplitudeEnvelope(ByteArray(0), barCount = 96) }
 
         val track = VoiceoverTrack(
             uriString = Uri.fromFile(usableFile).toString(),
@@ -618,7 +790,7 @@ class AudioAndLipSyncEngine(private val context: Context) {
             localAudioFilePath = usableFile.absolutePath,
             lipSyncAnalysis = analysis
         )
-        return track to extractedBytes
+        return track to ByteArray(0)
     }
 
     /**
@@ -1022,6 +1194,7 @@ class AudioAndLipSyncEngine(private val context: Context) {
         stopSpeech()
         stopVoiceover()
         stopIntroMusic()
+        stopOutroMusic()
         runCatching { tts?.shutdown() }
     }
 

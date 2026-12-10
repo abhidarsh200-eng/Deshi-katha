@@ -131,24 +131,39 @@ object EdgeTtsTimelineBridge {
         val allSpeakersSeen = linkedSetOf<String>()
         val comedyScenes = groupedScenes.mapIndexed { sIdx, group ->
             val head = group.first()
-            val bgId = resolveBackgroundId(head.bg)
+            // Resolve every speaker in this scene to a canonical Phulera character ID first
+            val resolvedSpeakers = group.map { entry ->
+                val charId = resolveCharacterIdFromSpeakerName(entry.speaker, customRigs)
+                allSpeakersSeen.add(CharacterCatalog.findById(charId, customRigs).name)
+                charId
+            }
+            val uniqueInScene = resolvedSpeakers.distinct()
+
+            val explicitRawBg = head.bg.trim().lowercase()
+            val autoRoute = if (explicitRawBg.isBlank() || explicitRawBg == "panchayat_bhawan") {
+                PhuleraLoreEngine.routeStoryLocationAndProps(
+                    sceneTitle = head.sceneId,
+                    rawBackgroundHint = head.bg,
+                    dialogueTexts = group.map { it.text },
+                    actorIds = uniqueInScene
+                )
+            } else null
+
+            val bgId = autoRoute?.backgroundId ?: resolveBackgroundId(head.bg)
             val bgLabel = AssetRegistry.backgrounds.firstOrNull { it.id == bgId }?.name ?: bgId
-            val lighting = resolveLightingMode(head.light)
+            val baseLighting = resolveLightingMode(head.light)
+            val lighting = if (baseLighting == LightingMode.DAY && autoRoute?.lightingOverride != null) {
+                autoRoute.lightingOverride
+            } else {
+                baseLighting
+            }
             val weather = when (lighting) {
                 LightingMode.RAIN -> "rain"
                 LightingMode.NIGHT -> "fireflies"
                 else -> "none"
             }
 
-            // Resolve every speaker in this scene to a character ID
-            val resolvedSpeakers = group.map { entry ->
-                val charId = resolveCharacterIdFromSpeakerName(entry.speaker, customRigs)
-                allSpeakersSeen.add(CharacterCatalog.findById(charId, customRigs).name)
-                charId
-            }
-
             // Build distinct Left / Right (+ optional Center) cast — STRICTLY enforcing leftCharacter.id != rightCharacter.id!
-            val uniqueInScene = resolvedSpeakers.distinct()
             val leftCharId = uniqueInScene.firstOrNull() ?: "pradhan_ji"
             val rightCharId = uniqueInScene.firstOrNull { it != leftCharId }
                 ?: pickDistinctCoStar(leftCharId)

@@ -13,14 +13,47 @@ import kotlin.math.sin
 
 object BackgroundRenderer {
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+    private class RenderScratch {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val cloudOvalRect = RectF()
+        val customBgRect = RectF()
+        val hillPath = Path()
+        val extrudePath = Path()
+        val skyShaderCache = HashMap<LightingMode, LinearGradient>(4)
+        val groundShaderCache = HashMap<LightingMode, LinearGradient>(4)
     }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        isFakeBoldText = true
+
+    private val scratchLocal = ThreadLocal.withInitial { RenderScratch() }
+
+    private val paint: Paint get() = scratchLocal.get()!!.paint
+    private val strokePaint: Paint get() = scratchLocal.get()!!.strokePaint
+    private val textPaint: Paint get() = scratchLocal.get()!!.textPaint
+    private val bmpPaint: Paint get() = scratchLocal.get()!!.bmpPaint
+    private val cloudOvalRect: RectF get() = scratchLocal.get()!!.cloudOvalRect
+    private val customBgRect: RectF get() = scratchLocal.get()!!.customBgRect
+    private val hillPath: Path get() = scratchLocal.get()!!.hillPath
+    private val extrudePath: Path get() = scratchLocal.get()!!.extrudePath
+    private val skyShaderCache: HashMap<LightingMode, LinearGradient> get() = scratchLocal.get()!!.skyShaderCache
+    private val groundShaderCache: HashMap<LightingMode, LinearGradient> get() = scratchLocal.get()!!.groundShaderCache
+
+    private fun resolveUserBgOverride(backgroundId: String): android.graphics.Bitmap? {
+        val norm = com.example.data.CustomAssetRepository.normalizeAssetId(backgroundId)
+        if (norm.isBlank()) return null
+        val reg = com.example.data.CustomAssetRepository.getRegisteredAsset(norm)
+        if (reg != null && !reg.isLearnedAsset) {
+            return com.example.data.CustomAssetRepository.getCachedBitmap(reg.assetId)
+                ?.takeIf { !it.isRecycled }
+        }
+        return null
     }
 
     /**
@@ -32,42 +65,103 @@ object BackgroundRenderer {
         lighting: LightingMode,
         timeSec: Float
     ) {
+        drawDistantSkyAndTrees(canvas, backgroundId, lighting, timeSec)
+        drawMidgroundSet(canvas, backgroundId, lighting, timeSec)
+    }
+
+    /**
+     * 2.5D Plane 1 (0.3x parallax): Sky gradient, sun/moon glow, puffy shaded clouds,
+     * distant rolling hills, and tree silhouettes across 15% overscan.
+     */
+    fun drawDistantSkyAndTrees(
+        canvas: Canvas,
+        backgroundId: String,
+        lighting: LightingMode,
+        timeSec: Float
+    ) {
         val w = 1920f
         val h = 1080f
-        val padX = w * 0.15f // 15% horizontal overscan (-288..2208)
-        val padY = h * 0.15f // 15% vertical overscan (-162..1242)
+        val padX = w * 0.15f
+        val padY = h * 0.15f
 
         drawSkyAndHorizon(canvas, w, h, padX, padY, lighting, timeSec)
         drawDistantVillageSilhouettes(canvas, w, h, lighting)
+    }
 
-        when (backgroundId.lowercase()) {
-            "panchayat_bhawan" -> drawPanchayatBhawan(canvas, w, h, lighting, timeSec)
-            "atm_cabin" -> drawAtmCabin(canvas, w, h, padX, padY, lighting, timeSec)
-            "village_chaupal" -> drawVillageChaupal(canvas, w, h, lighting, timeSec)
-            "chai_tapri" -> drawChaiTapri(canvas, w, h, lighting, timeSec)
-            "khet_farm" -> drawKhetFarm(canvas, w, h, padX, lighting, timeSec)
-            "village_gali" -> drawVillageGali(canvas, w, h, padX, lighting)
-            "school_classroom" -> drawSchoolClassroom(canvas, w, h, padX, padY, lighting, timeSec)
-            "primary_health_center" -> drawPrimaryHealthCenter(canvas, w, h, padX, padY, lighting, timeSec)
-            "bus_stand" -> drawBusStand(canvas, w, h, padX, padY, lighting)
-            "village_mela" -> drawVillageMela(canvas, w, h, padX, lighting, timeSec)
-            "wedding_mandap" -> drawWeddingMandap(canvas, w, h, padX, lighting, timeSec)
-            "old_courtyard" -> drawOldCourtyard(canvas, w, h, lighting)
-            "police_thana" -> drawPoliceThana(canvas, w, h, lighting)
-            else -> {
-                val customBg = com.example.data.CustomAssetRepository.getCachedBitmap(backgroundId)
-                    ?: UltraSmartDirector.resolveLearnedAssetBitmap(backgroundId)
-                if (customBg != null && !customBg.isRecycled) {
-                    val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                    canvas.drawBitmap(
-                        customBg,
-                        null,
-                        RectF(-padX, -padY, w + padX, h + padY),
-                        bmpPaint
-                    )
-                } else {
-                    drawPanchayatBhawan(canvas, w, h, lighting, timeSec)
+    /**
+     * 2.5D Plane 2 (0.7x parallax): Ground plane, 3D extruded buildings/sets (or custom PNG/SVG override),
+     * and atmospheric lighting tint across 15% overscan.
+     */
+    fun drawMidgroundSet(
+        canvas: Canvas,
+        backgroundId: String,
+        lighting: LightingMode,
+        timeSec: Float,
+        viralFxConfig: com.example.model.ViralFxConfig = com.example.model.ViralFxConfig(),
+        episodeShoutouts: List<String> = emptyList(),
+        episodeEasterEggs: List<String> = emptyList()
+    ) {
+        val w = 1920f
+        val h = 1080f
+        val padX = w * 0.15f
+        val padY = h * 0.15f
+
+        drawGroundPlane(canvas, w, h, padX, padY, lighting)
+
+        val userOverride = resolveUserBgOverride(backgroundId)
+        val packBg = com.example.data.VillagePackRepository.getBackground(backgroundId)
+        if (userOverride != null) {
+            customBgRect.set(-padX, -padY, w + padX, h + padY)
+            canvas.drawBitmap(userOverride, null, customBgRect, bmpPaint)
+        } else if (packBg?.blueprint != null) {
+            customBgRect.set(-padX, -padY, w + padX, h + padY)
+            VectorBlueprintEngine.drawBlueprint(canvas, packBg.blueprint, customBgRect, 1f)
+        } else {
+            when (backgroundId.lowercase()) {
+                "panchayat_bhawan" -> drawPanchayatBhawan(canvas, w, h, lighting, timeSec)
+                "atm_cabin" -> drawAtmCabin(canvas, w, h, padX, padY, lighting, timeSec)
+                "village_chaupal" -> drawVillageChaupal(canvas, w, h, lighting, timeSec)
+                "chai_tapri" -> drawChaiTapri(canvas, w, h, lighting, timeSec)
+                "khet_farm" -> drawKhetFarm(canvas, w, h, padX, lighting, timeSec)
+                "village_gali" -> drawVillageGali(canvas, w, h, padX, lighting)
+                "school_classroom" -> drawSchoolClassroom(canvas, w, h, padX, padY, lighting, timeSec)
+                "primary_health_center" -> drawPrimaryHealthCenter(canvas, w, h, padX, padY, lighting, timeSec)
+                "bus_stand" -> drawBusStand(canvas, w, h, padX, padY, lighting)
+                "village_mela" -> drawVillageMela(canvas, w, h, padX, lighting, timeSec)
+                "wedding_mandap" -> drawWeddingMandap(canvas, w, h, padX, lighting, timeSec)
+                "old_courtyard" -> drawOldCourtyard(canvas, w, h, lighting)
+                "police_thana" -> drawPoliceThana(canvas, w, h, lighting)
+                else -> {
+                    val bp = com.example.data.CustomAssetRepository.getCachedBlueprint(backgroundId)
+                    if (bp != null) {
+                        customBgRect.set(-padX, -padY, w + padX, h + padY)
+                        VectorBlueprintEngine.drawBlueprint(canvas, bp, customBgRect, 1f)
+                    } else {
+                        val customBg = com.example.data.CustomAssetRepository.getCachedBitmap(backgroundId)
+                            ?: UltraSmartDirector.resolveLearnedAssetBitmap(backgroundId)
+                        if (customBg != null && !customBg.isRecycled) {
+                            customBgRect.set(-padX, -padY, w + padX, h + padY)
+                            canvas.drawBitmap(customBg, null, customBgRect, bmpPaint)
+                        } else {
+                            drawPanchayatBhawan(canvas, w, h, lighting, timeSec)
+                        }
+                    }
                 }
+            }
+        }
+
+        // Optional Viral FX Pack: Panchayat Bhawan Notice Board Viewer Shoutouts & Phulera Easter Eggs (Default OFF)
+        val normBg = backgroundId.trim().lowercase()
+        if (viralFxConfig.isNoticeBoardShoutoutsActive && normBg == "panchayat_bhawan") {
+            val shoutouts = viralFxConfig.resolvedShoutoutNames(episodeShoutouts)
+            if (shoutouts.isNotEmpty()) {
+                ViralSignatureFxEngine.drawPanchayatNoticeBoard2D(canvas, shoutouts, lighting)
+            }
+        }
+        if (viralFxConfig.isEasterEggsActive) {
+            val eggs = viralFxConfig.resolvedEasterEggs(episodeEasterEggs)
+            if (eggs.isNotEmpty()) {
+                ViralSignatureFxEngine.drawEasterEggs2D(canvas, normBg, eggs, lighting)
             }
         }
 
@@ -94,87 +188,176 @@ object BackgroundRenderer {
         lighting: LightingMode,
         timeSec: Float
     ) {
-        val (topColor, bottomColor) = when (lighting) {
-            LightingMode.DAY -> Color.parseColor("#4FA8E8") to Color.parseColor("#FBE8B8")
-            LightingMode.EVENING -> Color.parseColor("#4B286D") to Color.parseColor("#FF8E42")
-            LightingMode.NIGHT -> Color.parseColor("#0A0D24") to Color.parseColor("#1D264F")
-            LightingMode.RAIN -> Color.parseColor("#3B4A5B") to Color.parseColor("#7D8E9C")
+        val skySpec = CentralDirectorEngine.resolveSkyLightingSpec(lighting)
+        paint.shader = skyShaderCache.getOrPut(lighting) {
+            LinearGradient(
+                0f, -padY, 0f, h * 0.68f,
+                intArrayOf(skySpec.skyTopColor, skySpec.skyMidColor, skySpec.skyHorizonColor),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
         }
-        paint.shader = LinearGradient(0f, -padY, 0f, h * 0.68f, topColor, bottomColor, Shader.TileMode.CLAMP)
         canvas.drawRect(-padX, -padY, w + padX, h * 0.72f, paint)
         paint.shader = null
 
-        // Celestial body
-        when (lighting) {
-            LightingMode.DAY -> {
-                paint.color = Color.argb(70, 255, 240, 170)
-                canvas.drawCircle(1560f, 185f, 118f, paint)
-                paint.color = Color.parseColor("#FFE169")
-                canvas.drawCircle(1560f, 185f, 72f, paint)
-            }
-            LightingMode.EVENING -> {
-                paint.color = Color.argb(85, 255, 150, 60)
-                canvas.drawCircle(1500f, 440f, 150f, paint)
-                paint.color = Color.parseColor("#FF6B35")
-                canvas.drawCircle(1500f, 440f, 92f, paint)
-            }
-            LightingMode.NIGHT -> {
-                // Stars
-                paint.color = Color.argb(210, 255, 252, 224)
-                for (i in 0 until 28) {
-                    val sx = ((i * 197 + 83) % 1840) + 40f
-                    val sy = ((i * 89 + 41) % 340) + 30f
-                    val twinkle = 2.5f + 2f * sin(timeSec * 3f + i)
-                    canvas.drawCircle(sx, sy, twinkle, paint)
-                }
-                // Moon
-                paint.color = Color.parseColor("#F7F3D0")
-                canvas.drawCircle(1570f, 175f, 64f, paint)
-                paint.color = Color.parseColor("#111738")
-                canvas.drawCircle(1596f, 160f, 54f, paint)
-            }
-            LightingMode.RAIN -> {
-                // Heavy monsoon clouds
-                paint.color = Color.parseColor("#4C5A69")
-                for (i in 0..6) {
-                    val cx = ((i * 340f + timeSec * 16f) % 2100f) - 90f
-                    canvas.drawCircle(cx, 125f + (i % 2) * 35f, 120f, paint)
-                    canvas.drawCircle(cx + 95f, 140f, 95f, paint)
-                }
+        // Stars strictly visible ONLY when skySpec.starsVisible == true (NIGHT only)
+        if (skySpec.starsVisible) {
+            paint.color = Color.argb(215, 255, 252, 224)
+            for (i in 0 until 28) {
+                val sx = ((i * 197 + 83) % 1840) + 40f
+                val sy = ((i * 89 + 41) % 340) + 30f
+                val twinkle = 2.5f + 2f * sin(timeSec * 3f + i)
+                canvas.drawCircle(sx, sy, twinkle, paint)
             }
         }
 
-        // Drifting clouds for Day/Evening
+        // Moon strictly visible ONLY when skySpec.moonVisible == true (NIGHT only)
+        if (skySpec.moonVisible) {
+            paint.color = Color.argb(46, 247, 243, 208)
+            canvas.drawCircle(1570f, 175f, 96f, paint)
+            paint.color = Color.parseColor("#F7F3D0")
+            canvas.drawCircle(1570f, 175f, 64f, paint)
+            paint.color = skySpec.skyTopColor
+            canvas.drawCircle(1596f, 160f, 54f, paint)
+        }
+
+        // Sun strictly visible ONLY when skySpec.sunVisible == true (DAY / EVENING)
+        if (skySpec.sunVisible) {
+            if (lighting == LightingMode.DAY) {
+                paint.color = Color.argb(82, 255, 250, 205)
+                canvas.drawCircle(1560f, 180f, 132f, paint)
+                paint.color = skySpec.sunColor
+                canvas.drawCircle(1560f, 180f, 70f, paint)
+            } else {
+                paint.color = Color.argb(90, 255, 162, 74)
+                canvas.drawCircle(1500f, 440f, 155f, paint)
+                paint.color = skySpec.sunColor
+                canvas.drawCircle(1500f, 440f, 92f, paint)
+            }
+        }
+
+        if (lighting == LightingMode.RAIN) {
+            paint.color = Color.parseColor("#4C5A69")
+            for (i in 0..6) {
+                val cx = ((i * 340f + timeSec * 16f) % 2100f) - 90f
+                canvas.drawCircle(cx, 125f + (i % 2) * 35f, 120f, paint)
+                canvas.drawCircle(cx + 95f, 140f, 95f, paint)
+            }
+        }
+
+        // Drifting shaded 2.5D puffy clouds for Day/Evening
         if (lighting == LightingMode.DAY || lighting == LightingMode.EVENING) {
-            paint.color = if (lighting == LightingMode.DAY) Color.argb(200, 255, 255, 255) else Color.argb(140, 255, 198, 156)
+            val cloudShade = if (lighting == LightingMode.DAY) Color.argb(150, 214, 228, 245) else Color.argb(115, 212, 130, 110)
+            val cloudLit = if (lighting == LightingMode.DAY) Color.argb(225, 255, 255, 255) else Color.argb(165, 255, 212, 176)
             for (i in 0..3) {
                 val cx = ((i * 510f + timeSec * 12f) % 2150f) - 120f
                 val cy = 120f + (i % 2) * 75f
-                canvas.drawOval(RectF(cx, cy, cx + 210f, cy + 72f), paint)
+                paint.color = cloudShade
+                cloudOvalRect.set(cx + 8f, cy + 12f, cx + 216f, cy + 78f)
+                canvas.drawOval(cloudOvalRect, paint)
+                paint.color = cloudLit
+                cloudOvalRect.set(cx, cy, cx + 210f, cy + 70f)
+                canvas.drawOval(cloudOvalRect, paint)
                 canvas.drawCircle(cx + 75f, cy + 16f, 44f, paint)
                 canvas.drawCircle(cx + 135f, cy + 20f, 38f, paint)
             }
+
+            // Tiny flock of 4 distant village birds gliding occasionally across the sky
+            val birdCycle = ((timeSec % 14.0f) + 14.0f) % 14.0f
+            if (birdCycle in 0.4f..9.6f) {
+                val u = (birdCycle - 0.4f) / 9.2f
+                val leadX = -100f + u * (w + 220f)
+                val leadY = 152f + sin(u * 4.0f) * 26f
+                val birdAlpha = (sin(u * kotlin.math.PI).toFloat() * 185f).toInt().coerceIn(0, 190)
+                strokePaint.color = if (lighting == LightingMode.DAY) {
+                    Color.argb(birdAlpha, 34, 52, 74)
+                } else {
+                    Color.argb(birdAlpha, 60, 24, 38)
+                }
+                strokePaint.strokeWidth = 3.0f
+                val birdPath = Path()
+                for (b in 0..3) {
+                    val bx = leadX - b * 36f - (b % 2) * 10f
+                    val by = leadY + (if (b % 2 == 0) -1 else 1) * (b * 13f) + sin(timeSec * 3.0f + b) * 5f
+                    val flap = sin(timeSec * 7.6f + b * 1.15f) * 6.5f
+                    val span = 12f - b * 0.8f
+                    birdPath.reset()
+                    birdPath.moveTo(bx - span, by - flap)
+                    birdPath.quadTo(bx - span * 0.45f, by - 5f - flap * 0.3f, bx, by)
+                    birdPath.quadTo(bx + span * 0.45f, by - 5f - flap * 0.3f, bx + span, by - flap)
+                    canvas.drawPath(birdPath, strokePaint)
+                }
+            }
         }
 
-        // Ground base
-        val groundTop = when (lighting) {
-            LightingMode.DAY -> Color.parseColor("#C79E68")
-            LightingMode.EVENING -> Color.parseColor("#9C7046")
-            LightingMode.NIGHT -> Color.parseColor("#3E362E")
-            LightingMode.RAIN -> Color.parseColor("#75634C")
+        // Soft atmospheric horizon depth fog (sky-blue Day / warm amber Evening / cool indigo Night)
+        val fogBase = when (lighting) {
+            LightingMode.DAY -> Color.rgb(185, 220, 248)
+            LightingMode.EVENING -> Color.rgb(244, 152, 82)
+            LightingMode.NIGHT -> Color.rgb(22, 34, 78)
+            LightingMode.RAIN -> Color.rgb(112, 130, 146)
         }
-        val groundBot = when (lighting) {
-            LightingMode.DAY -> Color.parseColor("#A57B48")
-            LightingMode.EVENING -> Color.parseColor("#734C2C")
-            LightingMode.NIGHT -> Color.parseColor("#241F1A")
-            LightingMode.RAIN -> Color.parseColor("#544636")
-        }
-        paint.shader = LinearGradient(0f, h * 0.66f, 0f, h + padY, groundTop, groundBot, Shader.TileMode.CLAMP)
-        canvas.drawRect(-padX, h * 0.66f, w + padX, h + padY, paint)
+        paint.shader = LinearGradient(
+            0f, h * 0.46f, 0f, h * 0.72f,
+            intArrayOf(
+                Color.argb(0, Color.red(fogBase), Color.green(fogBase), Color.blue(fogBase)),
+                Color.argb(96, Color.red(fogBase), Color.green(fogBase), Color.blue(fogBase)),
+                Color.argb(0, Color.red(fogBase), Color.green(fogBase), Color.blue(fogBase))
+            ),
+            floatArrayOf(0f, 0.62f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(-padX, h * 0.46f, w + padX, h * 0.72f, paint)
         paint.shader = null
     }
 
+    private fun drawGroundPlane(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        padX: Float,
+        padY: Float,
+        lighting: LightingMode
+    ) {
+        paint.shader = groundShaderCache.getOrPut(lighting) {
+            val groundTop = when (lighting) {
+                LightingMode.DAY -> Color.parseColor("#CFA670")
+                LightingMode.EVENING -> Color.parseColor("#9C7046")
+                LightingMode.NIGHT -> Color.parseColor("#3E362E")
+                LightingMode.RAIN -> Color.parseColor("#75634C")
+            }
+            val groundBot = when (lighting) {
+                LightingMode.DAY -> Color.parseColor("#9E7340")
+                LightingMode.EVENING -> Color.parseColor("#6E4627")
+                LightingMode.NIGHT -> Color.parseColor("#211C17")
+                LightingMode.RAIN -> Color.parseColor("#4D4031")
+            }
+            LinearGradient(0f, h * 0.66f, 0f, h + padY, groundTop, groundBot, Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(-padX, h * 0.66f, w + padX, h + padY, paint)
+        paint.shader = null
+        // Horizon ground bevel strip for depth separation
+        paint.color = Color.argb(38, 255, 240, 200)
+        canvas.drawRect(-padX, h * 0.66f, w + padX, h * 0.66f + 6f, paint)
+    }
+
     private fun drawDistantVillageSilhouettes(canvas: Canvas, w: Float, h: Float, lighting: LightingMode) {
+        val horizonY = h * 0.67f
+        val hillColor = when (lighting) {
+            LightingMode.NIGHT -> Color.parseColor("#18213B")
+            LightingMode.RAIN -> Color.parseColor("#475B63")
+            LightingMode.EVENING -> Color.parseColor("#5D4C52")
+            LightingMode.DAY -> Color.parseColor("#7CA978")
+        }
+        // Soft distant rolling hills for 0.3x parallax horizon depth
+        hillPath.reset()
+        hillPath.moveTo(-w * 0.2f, horizonY + 25f)
+        hillPath.quadTo(w * 0.16f, horizonY - 125f, w * 0.48f, horizonY - 28f)
+        hillPath.quadTo(w * 0.78f, horizonY - 140f, w * 1.22f, horizonY + 25f)
+        hillPath.close()
+        paint.color = hillColor
+        canvas.drawPath(hillPath, paint)
+
         val treeColor = when (lighting) {
             LightingMode.NIGHT -> Color.parseColor("#14221F")
             LightingMode.RAIN -> Color.parseColor("#2E4438")
@@ -182,7 +365,6 @@ object BackgroundRenderer {
             LightingMode.DAY -> Color.parseColor("#4B7F47")
         }
         paint.color = treeColor
-        val horizonY = h * 0.66f
         for (i in -2..12) {
             val x = i * 195f + 40f
             val r = 75f + (kotlin.math.abs(i) % 3) * 28f
@@ -192,30 +374,122 @@ object BackgroundRenderer {
 
     private fun drawPanchayatBhawan(canvas: Canvas, w: Float, h: Float, lighting: LightingMode, timeSec: Float) {
         val baseY = h * 0.69f
-        // Main yellow-ochre government building
-        paint.color = Color.parseColor("#EBD29B")
+        // Soft ground contact shadow under whole building plinth
+        paint.color = Color.argb(62, 24, 14, 6)
+        canvas.drawRect(285f, baseY - 2f, 1648f, baseY + 18f, paint)
+
+        // 3D Extruded Right-Side Depth Wall (isometric architectural side face)
+        extrudePath.reset()
+        extrudePath.moveTo(1590f, 300f)
+        extrudePath.lineTo(1642f, 282f)
+        extrudePath.lineTo(1642f, baseY - 16f)
+        extrudePath.lineTo(1590f, baseY)
+        extrudePath.close()
+        paint.color = Color.parseColor("#C7A76B")
+        canvas.drawPath(extrudePath, paint)
+
+        // Main yellow-ochre government building front facade with top-left volumetric light
+        paint.shader = LinearGradient(310f, 290f, 1590f, baseY, Color.parseColor("#F6DFAB"), Color.parseColor("#DFC183"), Shader.TileMode.CLAMP)
         canvas.drawRect(310f, 300f, 1590f, baseY, paint)
-        // Terracotta base plinth & roof trim
+        paint.shader = null
+
+        // Cast soffit drop shadow below roof overhang
+        paint.color = Color.argb(56, 36, 20, 8)
+        canvas.drawRect(310f, 305f, 1590f, 326f, paint)
+
+        // Terracotta base plinth & 3D extruded roof slab with bevel highlight
+        extrudePath.reset()
+        extrudePath.moveTo(1610f, 265f)
+        extrudePath.lineTo(1656f, 250f)
+        extrudePath.lineTo(1656f, 288f)
+        extrudePath.lineTo(1610f, 305f)
+        extrudePath.close()
+        paint.color = Color.parseColor("#7D3229")
+        canvas.drawPath(extrudePath, paint)
+
         paint.color = Color.parseColor("#A44A3F")
         canvas.drawRect(290f, 265f, 1610f, 305f, paint)
+        paint.color = Color.parseColor("#D46E5F")
+        canvas.drawRect(290f, 265f, 1610f, 273f, paint) // Roof top bevel highlight
+        paint.color = Color.parseColor("#8D3D33")
         canvas.drawRect(300f, baseY - 40f, 1600f, baseY, paint)
+        paint.color = Color.parseColor("#C86457")
+        canvas.drawRect(300f, baseY - 40f, 1600f, baseY - 33f, paint) // Plinth top bevel edge
 
-        // Pillars & verandah shadow
-        paint.color = Color.parseColor("#C7AA73")
+        // 3D Pillars & recessed verandah shadow
+        paint.color = Color.parseColor("#C3A26A")
         canvas.drawRect(360f, 340f, 1540f, baseY - 40f, paint)
-        paint.color = Color.parseColor("#F5E6C4")
         for (px in listOf(380f, 650f, 1230f, 1500f)) {
+            // 3D shaded right edge on pillar
+            paint.color = Color.parseColor("#CBB891")
+            canvas.drawRect(px + 44f, 314f, px + 56f, baseY - 40f, paint)
+            // Front lit pillar face
+            paint.color = Color.parseColor("#FAF0D6")
             canvas.drawRect(px, 310f, px + 44f, baseY - 40f, paint)
+            // Top & base bevel capitals
+            paint.color = Color.parseColor("#E3CE9E")
+            canvas.drawRect(px - 5f, 308f, px + 58f, 322f, paint)
+            canvas.drawRect(px - 5f, baseY - 52f, px + 58f, baseY - 40f, paint)
         }
 
-        // Central wooden door + side windows
+        // Recessed wooden door frame reveal + double doors
+        paint.color = Color.parseColor("#472916")
+        canvas.drawRect(855f, 405f, 1045f, baseY - 40f, paint)
         paint.color = Color.parseColor("#6D4226")
-        canvas.drawRect(865f, 415f, 1035f, baseY - 40f, paint)
-        paint.color = if (lighting == LightingMode.NIGHT) Color.parseColor("#FFD166") else Color.parseColor("#4A6B7C")
-        canvas.drawRect(475f, 430f, 600f, 545f, paint)
-        canvas.drawRect(1300f, 430f, 1425f, 545f, paint)
+        canvas.drawRect(867f, 417f, 1033f, baseY - 40f, paint)
+        strokePaint.color = Color.parseColor("#472916")
+        strokePaint.strokeWidth = 4f
+        canvas.drawLine(950f, 417f, 950f, baseY - 40f, strokePaint)
 
-        // Iconic Gram Panchayat Board
+        // Protruding 3D Entrance Front Steps (treads + risers)
+        paint.color = Color.parseColor("#D6CFC2")
+        canvas.drawRect(810f, baseY - 22f, 1090f, baseY - 12f, paint)
+        paint.color = Color.parseColor("#9C9486")
+        canvas.drawRect(810f, baseY - 12f, 1090f, baseY + 2f, paint)
+        paint.color = Color.parseColor("#E5DFD3")
+        canvas.drawRect(785f, baseY + 2f, 1115f, baseY + 12f, paint)
+        paint.color = Color.parseColor("#8D8476")
+        canvas.drawRect(785f, baseY + 12f, 1115f, baseY + 26f, paint)
+
+        // Recessed side windows with beveled stone sills + warm glowing halos at Night / Evening
+        val winFill = if (lighting == LightingMode.NIGHT) Color.parseColor("#FFD166") else Color.parseColor("#4A6B7C")
+        for (wx in listOf(475f, 1300f)) {
+            paint.color = Color.parseColor("#3B2D22")
+            canvas.drawRect(wx - 6f, 424f, wx + 131f, 551f, paint)
+            paint.color = winFill
+            canvas.drawRect(wx, 430f, wx + 125f, 545f, paint)
+            if (lighting == LightingMode.NIGHT || lighting == LightingMode.EVENING) {
+                val glowA = if (lighting == LightingMode.NIGHT) 125 else 52
+                paint.shader = android.graphics.RadialGradient(
+                    wx + 62f, 488f, 128f,
+                    intArrayOf(Color.argb(glowA, 255, 212, 96), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(wx + 62f, 488f, 128f, paint)
+                paint.shader = null
+            }
+            // Beveled bottom sill
+            paint.color = Color.parseColor("#EFE0BA")
+            canvas.drawRect(wx - 12f, 545f, wx + 137f, 559f, paint)
+        }
+        if (lighting == LightingMode.NIGHT || lighting == LightingMode.EVENING) {
+            val lGlowA = if (lighting == LightingMode.NIGHT) 150 else 72
+            paint.shader = android.graphics.RadialGradient(
+                950f, 448f, 150f,
+                intArrayOf(Color.argb(lGlowA, 255, 204, 84), Color.TRANSPARENT),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(950f, 448f, 150f, paint)
+            paint.shader = null
+            paint.color = Color.parseColor("#FEF08A")
+            canvas.drawCircle(950f, 448f, 14f, paint)
+        }
+
+        // Iconic Gram Panchayat Board with 3D bevel rim
+        paint.color = Color.argb(72, 0, 0, 0)
+        canvas.drawRoundRect(RectF(626f, 322f, 1286f, 398f), 10f, 10f, paint)
         paint.color = Color.parseColor("#1E3A5F")
         canvas.drawRoundRect(RectF(620f, 315f, 1280f, 392f), 10f, 10f, paint)
         strokePaint.color = Color.WHITE
@@ -225,21 +499,46 @@ object BackgroundRenderer {
         textPaint.textSize = 40f
         canvas.drawText("GRAM PANCHAYAT BHAWAN", 950f, 368f, textPaint)
 
-        // Tricolor flagpole on left courtyard
+        // Tricolor flagpole on left courtyard with concrete pedestal + smooth multi-segment sine-wave cloth ripple
         paint.color = Color.parseColor("#D8DEE9")
         canvas.drawRect(160f, 220f, 174f, baseY + 35f, paint)
-        paint.color = Color.parseColor("#C4B7A6")
-        canvas.drawRect(122f, baseY + 10f, 212f, baseY + 46f, paint)
-        val wave = sin(timeSec * 4.5f) * 8f
-        paint.color = Color.parseColor("#FF9933")
-        canvas.drawRect(174f, 228f, 286f, 250f + wave * 0.2f, paint)
-        paint.color = Color.WHITE
-        canvas.drawRect(174f, 250f, 286f, 272f + wave * 0.2f, paint)
-        paint.color = Color.parseColor("#138808")
-        canvas.drawRect(174f, 272f, 286f, 294f + wave * 0.2f, paint)
+        paint.color = Color.parseColor("#D7CBB8")
+        canvas.drawRect(122f, baseY + 10f, 212f, baseY + 26f, paint)
+        paint.color = Color.parseColor("#A69884")
+        canvas.drawRect(122f, baseY + 26f, 212f, baseY + 46f, paint)
+        val stripeColors = intArrayOf(Color.parseColor("#FF9933"), Color.WHITE, Color.parseColor("#138808"))
+        val flagX0 = 174f
+        val flagW = 122f
+        val stripeH = 23f
+        val steps = 8
+        val flagPath = Path()
+        for (sIdx in 0..2) {
+            val yTop = 228f + sIdx * stripeH
+            val yBot = yTop + stripeH
+            flagPath.reset()
+            for (k in 0..steps) {
+                val frac = k.toFloat() / steps
+                val x = flagX0 + flagW * frac
+                val dy = sin(timeSec * 5.2f - frac * 4.4f) * (2f + 10f * frac)
+                if (k == 0) flagPath.moveTo(x, yTop + dy) else flagPath.lineTo(x, yTop + dy)
+            }
+            for (k in steps downTo 0) {
+                val frac = k.toFloat() / steps
+                val x = flagX0 + flagW * frac
+                val dy = sin(timeSec * 5.2f - frac * 4.4f) * (2f + 10f * frac)
+                flagPath.lineTo(x, yBot + dy)
+            }
+            flagPath.close()
+            paint.color = stripeColors[sIdx]
+            canvas.drawPath(flagPath, paint)
+        }
+        val chakraDy = sin(timeSec * 5.2f - 2.2f) * 7f
+        strokePaint.color = Color.parseColor("#1E3A8A")
+        strokePaint.strokeWidth = 2.6f
+        canvas.drawCircle(flagX0 + flagW * 0.5f, 228f + stripeH * 1.5f + chakraDy, 8.5f, strokePaint)
 
-        // Water tank / neem tree on right
-        drawNeemTree(canvas, 1745f, baseY + 10f, 1.15f)
+        // Volumetric neem tree on right with gentle 2-degree wind sway
+        drawNeemTree(canvas, 1745f, baseY + 10f, 1.15f, timeSec, lighting)
     }
 
     private fun drawVillageChaupal(canvas: Canvas, w: Float, h: Float, lighting: LightingMode, timeSec: Float) {
@@ -303,12 +602,23 @@ object BackgroundRenderer {
         paint.color = Color.parseColor("#C9D6DF")
         canvas.drawRoundRect(RectF(420f, baseY - 180f, 515f, baseY - 125f), 14f, 14f, paint)
 
-        // Animated chai steam wisps
-        strokePaint.color = Color.argb(150, 255, 255, 255)
-        strokePaint.strokeWidth = 6f
-        for (i in 0..2) {
-            val sx = 450f + i * 20f + sin(timeSec * 4f + i) * 8f
-            canvas.drawLine(sx, baseY - 185f, sx + 10f, baseY - 245f, strokePaint)
+        // Soft rising translucent chai/jalebi steam puffs
+        for (i in 0..4) {
+            val cycle = ((timeSec * 0.62f + i * 0.2f) % 1f + 1f) % 1f
+            val sx = 468f + sin(timeSec * 2.1f + i * 1.4f) * (10f + cycle * 24f)
+            val sy = (baseY - 184f) - cycle * 112f
+            val rad = 14f + cycle * 24f
+            val alpha = (sin(cycle * kotlin.math.PI).toFloat() * 145f).toInt().coerceIn(0, 150)
+            if (alpha > 8) {
+                paint.shader = android.graphics.RadialGradient(
+                    sx, sy, rad,
+                    intArrayOf(Color.argb(alpha, 255, 253, 246), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(sx, sy, rad, paint)
+                paint.shader = null
+            }
         }
 
         // Long wooden gossip bench on right
@@ -430,10 +740,27 @@ object BackgroundRenderer {
 
     private fun drawPoliceThana(canvas: Canvas, w: Float, h: Float, lighting: LightingMode) {
         val baseY = h * 0.71f
-        // Khaki-cream police station facade
+        // 3D Extruded Right-Side Depth Wall
+        extrudePath.reset()
+        extrudePath.moveTo(1650f, 270f)
+        extrudePath.lineTo(1696f, 254f)
+        extrudePath.lineTo(1696f, baseY - 12f)
+        extrudePath.lineTo(1650f, baseY)
+        extrudePath.close()
+        paint.color = Color.parseColor("#C4BBA2")
+        canvas.drawPath(extrudePath, paint)
+
+        // Khaki-cream police station facade + cornice bevel
         paint.color = Color.parseColor("#E6DEC8")
         canvas.drawRect(270f, 270f, 1650f, baseY, paint)
-        // Red & Navy Police Signboard
+        paint.color = Color.parseColor("#9E4738")
+        canvas.drawRect(255f, 245f, 1665f, 275f, paint)
+        paint.color = Color.parseColor("#C86452")
+        canvas.drawRect(255f, 245f, 1665f, 253f, paint)
+
+        // Red & Navy Police Signboard with bevel shadow
+        paint.color = Color.argb(65, 0, 0, 0)
+        canvas.drawRect(516f, 301f, 1416f, 421f, paint)
         paint.color = Color.parseColor("#B91C1C")
         canvas.drawRect(510f, 295f, 1410f, 355f, paint)
         paint.color = Color.parseColor("#1E3A8A")
@@ -443,9 +770,13 @@ object BackgroundRenderer {
         canvas.drawText("POLICE THANA • PHULERA", 960f, 342f, textPaint)
         textPaint.textSize = 26f
         canvas.drawText("SURAKSHA AUR SEVA", 960f, 394f, textPaint)
-        // Station wooden gate & desk silhouette
+        // Station wooden gate + entrance step
+        paint.color = Color.parseColor("#3D281D")
+        canvas.drawRect(845f, 445f, 1075f, baseY, paint)
         paint.color = Color.parseColor("#5C4033")
         canvas.drawRect(855f, 455f, 1065f, baseY, paint)
+        paint.color = Color.parseColor("#B0A798")
+        canvas.drawRect(820f, baseY - 14f, 1100f, baseY + 10f, paint)
     }
 
     /**
@@ -829,6 +1160,8 @@ object BackgroundRenderer {
     }
 
     private fun drawMudHut(canvas: Canvas, x: Float, y: Float, w: Float, h: Float) {
+        paint.color = Color.parseColor("#A87A50")
+        canvas.drawRect(x + w - 25f, y + 60f, x + w, y + h, paint)
         paint.color = Color.parseColor("#C99A6B")
         canvas.drawRect(x + 25f, y + 60f, x + w - 25f, y + h, paint)
         val thatch = Path().apply {
@@ -843,14 +1176,34 @@ object BackgroundRenderer {
         canvas.drawRect(x + w * 0.4f, y + 105f, x + w * 0.62f, y + h, paint)
     }
 
-    private fun drawNeemTree(canvas: Canvas, cx: Float, baseY: Float, scale: Float) {
-        paint.color = Color.parseColor("#5C4033")
-        canvas.drawRect(cx - 24f * scale, baseY - 260f * scale, cx + 24f * scale, baseY, paint)
-        paint.color = Color.parseColor("#2E6B30")
-        canvas.drawCircle(cx, baseY - 310f * scale, 125f * scale, paint)
+    private fun drawNeemTree(
+        canvas: Canvas,
+        cx: Float,
+        baseY: Float,
+        scale: Float,
+        timeSec: Float = 0f,
+        lighting: LightingMode = LightingMode.DAY
+    ) {
+        val isEvening = lighting == LightingMode.EVENING
+        val shadowShiftX = if (isEvening) -48f * scale else 0f
+        val shadowRx = (if (isEvening) 152f else 105f) * scale
+        paint.color = Color.argb(if (lighting == LightingMode.NIGHT) 45 else 68, 0, 0, 0)
+        canvas.drawOval(RectF(cx + shadowShiftX - shadowRx, baseY - 16f * scale, cx + shadowShiftX + shadowRx, baseY + 18f * scale), paint)
+        canvas.save()
+        canvas.translate(cx, baseY)
+        val swayDeg = sin(timeSec * 1.35f + cx * 0.01f) * 2.0f
+        canvas.rotate(swayDeg)
+        paint.shader = LinearGradient(-24f * scale, -260f * scale, 24f * scale, 0f, Color.parseColor("#6D4C3D"), Color.parseColor("#3F2A20"), Shader.TileMode.CLAMP)
+        canvas.drawRect(-24f * scale, -260f * scale, 24f * scale, 0f, paint)
+        paint.shader = null
+        paint.color = Color.parseColor("#245926")
+        canvas.drawCircle(0f, -310f * scale, 125f * scale, paint)
         paint.color = Color.parseColor("#3E8E41")
-        canvas.drawCircle(cx - 70f * scale, baseY - 265f * scale, 90f * scale, paint)
-        canvas.drawCircle(cx + 68f * scale, baseY - 270f * scale, 92f * scale, paint)
+        canvas.drawCircle(-70f * scale, -265f * scale, 90f * scale, paint)
+        canvas.drawCircle(68f * scale, -270f * scale, 92f * scale, paint)
+        paint.color = Color.argb(46, 220, 255, 190)
+        canvas.drawCircle(-25f * scale, -345f * scale, 64f * scale, paint)
+        canvas.restore()
     }
 
     fun drawWeatherOverlay(canvas: Canvas, effect: String, lighting: LightingMode, timeSec: Float) {
@@ -866,14 +1219,16 @@ object BackgroundRenderer {
                 }
             }
             "fireflies" -> {
-                for (i in 0 until 24) {
-                    val fx = ((i * 199f + sin(timeSec * 1.1f + i) * 75f) % 1840f) + 40f
-                    val fy = 260f + ((i * 131f + cos(timeSec * 0.9f + i * 2) * 55f) % 620f)
-                    val pulse = 0.45f + 0.55f * sin(timeSec * 4.5f + i)
-                    paint.color = Color.argb((pulse * 110).toInt(), 255, 238, 102)
-                    canvas.drawCircle(fx, fy, 20f * pulse, paint)
-                    paint.color = Color.argb((pulse * 255).toInt(), 255, 250, 180)
-                    canvas.drawCircle(fx, fy, 6f, paint)
+                if (lighting != LightingMode.DAY) {
+                    for (i in 0 until 24) {
+                        val fx = ((i * 199f + sin(timeSec * 1.1f + i) * 75f) % 1840f) + 40f
+                        val fy = 260f + ((i * 131f + cos(timeSec * 0.9f + i * 2) * 55f) % 620f)
+                        val pulse = 0.45f + 0.55f * sin(timeSec * 4.5f + i)
+                        paint.color = Color.argb((pulse * 110).toInt(), 255, 238, 102)
+                        canvas.drawCircle(fx, fy, 20f * pulse, paint)
+                        paint.color = Color.argb((pulse * 255).toInt(), 255, 250, 180)
+                        canvas.drawCircle(fx, fy, 6f, paint)
+                    }
                 }
             }
             "dust" -> {
